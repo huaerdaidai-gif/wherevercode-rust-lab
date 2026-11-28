@@ -1,0 +1,26 @@
+name: Build iOS test app
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build unsigned iOS app
+        run: |
+          xcodebuild -project WhereverCodeWorker/WhereverCodeWorker.xcodeproj -scheme WhereverCodeWorker -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/WhereverCodeWorker.xcarchive" CODE_SIGNING_ALLOWED=NO archive
+      - name: Package app
+        run: |
+          mkdir -p "$RUNNER_TEMP/Payload"
+          cp -R "$RUNNER_TEMP/WhereverCodeWorker.xcarchive/Products/Applications/WhereverCodeWorker.app" "$RUNNER_TEMP/Payload/"
+          cd "$RUNNER_TEMP"
+          zip -qry WhereverCodeWorker-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WhereverCodeWorker-unsigned
+          path: ${{ runner.temp }}/WhereverCodeWorker-unsigned.ipa
+          retention-days: 90
