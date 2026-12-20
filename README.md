@@ -1,36 +1,13 @@
 # WhereverCode Rust Lab
 
-Experimental sandbox for the WhereverCode Rust refactor. Not the product;
-the product lives in
-[wherevercode-agent](https://github.com/huaerdaidai-gif/wherevercode-agent).
+WhereverCode Rust 重构沙盒。产品仓：[wherevercode-agent](https://github.com/huaerdaidai-gif/wherevercode-agent)
 
-## Direction (decided 2026-12-20)
+总纲：能 Rust 全 Rust，壳只留系统强制层。核心/Hand/服务端五端共用（Android、iOS、macOS、Windows、Linux），界面薄壳无业务逻辑，WebSeat DOM 保持 JS。
 
-**Rust everywhere it can go; native shell only where the OS forces it.**
-Core, Hand, server, protocols and audit are one Rust codebase shared by
-Android, iOS, macOS, Windows and Linux. UI shells (SwiftUI / Compose /
-desktop) stay thin and hold no business logic. WebSeat DOM scripts stay
-JavaScript.
+- 阶段 1 ✅ `wc-task-core` 任务状态机，9 测试全过，PR #1 已合
+- 阶段 2 ◐ 双端绑定（UniFFI）+ 异步探针
+- CI：Linux/macOS/Windows 三系统
 
-## Status
+只放公开材料。契约以主仓 `contracts/task-dispatch/` 为准，哈希见 `contracts/CONTRACT_HASHES.txt`。过门才进主仓。
 
-- Stage 0 done: repo renamed from `wherevercode-afm-test`, old experiment
-  archived under `archive/afm-test/`, Apache-2.0, CI on Linux/macOS/Windows.
-- Stage 1 done: `wc-task-core` task state machine, implemented by
-  DeepSeek V4.1 Flash 1214 Free (OpenCode) in 8m21s, 9 tests passing,
-  merged in PR #1. Flint 1.1 (Kilo) same-task attempt archived on branch
-  `flint/stage1-state-machine` (11 tests pass; route too unreliable).
-- Stage 2 next: Android/iOS bindings (UniFFI) plus async/lifecycle probe.
-
-## Rules
-
-- Public material only. No tokens, private channel data, or device config.
-- Contract source of truth stays in the main repo
-  `contracts/task-dispatch/`; copies here record SHA-256 in
-  `contracts/CONTRACT_HASHES.txt`.
-- A module graduates to the main repo only after tests, external review,
-  and owner approval. Failed experiments stay here and get archived.
-
-## License
-
-Apache-2.0.
+Apache-2.0
