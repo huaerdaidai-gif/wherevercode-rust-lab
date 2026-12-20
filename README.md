@@ -1,33 +1,36 @@
 # WhereverCode Rust Lab
 
-Experimental sandbox for the WhereverCode Rust shared-core pilot.
-This is not the product repository. The product lives in
-`wherevercode-agent`; nothing here ships to users.
+Experimental sandbox for the WhereverCode Rust refactor. Not the product;
+the product lives in
+[wherevercode-agent](https://github.com/huaerdaidai-gif/wherevercode-agent).
 
-## Purpose
+## Direction (decided 2026-12-20)
 
-Validate, in isolation, whether a Rust shared core is worth adopting:
-task state machine first, then Android/iOS bindings and an
-async/lifecycle probe. If the pilot passes its gates, the proven
-module moves into the main repository as `core-rust/`. If it fails,
-this repository is archived and the main repository is untouched.
+**Rust everywhere it can go; native shell only where the OS forces it.**
+Core, Hand, server, protocols and audit are one Rust codebase shared by
+Android, iOS, macOS, Windows and Linux. UI shells (SwiftUI / Compose /
+desktop) stay thin and hold no business logic. WebSeat DOM scripts stay
+JavaScript.
+
+## Status
+
+- Stage 0 done: repo renamed from `wherevercode-afm-test`, old experiment
+  archived under `archive/afm-test/`, Apache-2.0, CI on Linux/macOS/Windows.
+- Stage 1 done: `wc-task-core` task state machine, implemented by
+  DeepSeek V4.1 Flash 1214 Free (OpenCode) in 8m21s, 9 tests passing,
+  merged in PR #1. Flint 1.1 (Kilo) same-task attempt archived on branch
+  `flint/stage1-state-machine` (11 tests pass; route too unreliable).
+- Stage 2 next: Android/iOS bindings (UniFFI) plus async/lifecycle probe.
 
 ## Rules
 
-- Public material only. No tokens, no private channel data, no
-  device configuration, no real names.
-- Contract source of truth: `contracts/task-dispatch/` in the main
-  repository. Fixtures here record the contract hash; CI fails on
-  drift.
-- Old AFM test content is preserved under `archive/afm-test/` and
-  the tag `archive/afm-test-20261128`.
-
-## Layout
-
-- `crates/wc-task-core/` — task state machine pilot crate
-- `contracts/` — copied public contract + fixtures for conformance
-- `.github/workflows/rust.yml` — cargo test + clippy
+- Public material only. No tokens, private channel data, or device config.
+- Contract source of truth stays in the main repo
+  `contracts/task-dispatch/`; copies here record SHA-256 in
+  `contracts/CONTRACT_HASHES.txt`.
+- A module graduates to the main repo only after tests, external review,
+  and owner approval. Failed experiments stay here and get archived.
 
 ## License
 
-Apache-2.0, same as the main repository.
+Apache-2.0.
