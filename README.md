@@ -1,13 +1,30 @@
 # WhereverCode Rust Lab
 
-WhereverCode Rust 重构沙盒。产品仓：[wherevercode-agent](https://github.com/huaerdaidai-gif/wherevercode-agent)
+Sandbox for rewriting [WhereverCode](https://github.com/huaerdaidai-gif/wherevercode-agent) in Rust.
 
-总纲：能 Rust 全 Rust，壳只留系统强制层。核心/Hand/服务端五端共用（Android、iOS、macOS、Windows、Linux），界面薄壳无业务逻辑，WebSeat DOM 保持 JS。
+One Rust core for Android, iOS, macOS, Windows and Linux. Native shells
+only where the OS requires them; no business logic in the shell.
 
-- 阶段 1 ✅ `wc-task-core` 任务状态机，9 测试全过，PR #1 已合
-- 阶段 2 ◐ 双端绑定（UniFFI）+ 异步探针
-- CI：Linux/macOS/Windows 三系统
+## Crates
 
-只放公开材料。契约以主仓 `contracts/task-dispatch/` 为准，哈希见 `contracts/CONTRACT_HASHES.txt`。过门才进主仓。
+| Crate | What | Status |
+|---|---|---|
+| `wc-task-core` | Task state machine | ✅ 9 tests, merged |
+
+## Build
+
+```sh
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+CI runs both on Linux, macOS and Windows.
+
+## Next
+
+UniFFI bindings for Android/iOS, async/lifecycle probe.
+
+Contracts come from the main repo (`contracts/task-dispatch/`);
+hashes in `contracts/CONTRACT_HASHES.txt`. Public material only.
 
 Apache-2.0
