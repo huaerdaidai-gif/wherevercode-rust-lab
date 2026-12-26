@@ -60,7 +60,7 @@ fn encode_key(key: &str) -> Result<String, StorageError> {
 
 /// hex 解码（内部使用，输入来自我们自己编码的文件名）。
 fn decode_key(encoded: &str) -> Option<String> {
-    if encoded.len() % 2 != 0 {
+    if !encoded.len().is_multiple_of(2) {
         return None;
     }
     let bytes = encoded.as_bytes();
@@ -99,6 +99,8 @@ impl MemoryStore {
 
 impl Store for MemoryStore {
     fn get(&self, namespace: &str, key: &str) -> Result<Option<Vec<u8>>, StorageError> {
+        encode_key(namespace)?;
+        encode_key(key)?;
         let map = self.map.lock().unwrap();
         Ok(map
             .get(namespace)
@@ -107,6 +109,8 @@ impl Store for MemoryStore {
     }
 
     fn put(&self, namespace: &str, key: &str, value: Vec<u8>) -> Result<(), StorageError> {
+        encode_key(namespace)?;
+        encode_key(key)?;
         let mut map = self.map.lock().unwrap();
         map.entry(namespace.to_string())
             .or_default()
@@ -115,6 +119,8 @@ impl Store for MemoryStore {
     }
 
     fn delete(&self, namespace: &str, key: &str) -> Result<(), StorageError> {
+        encode_key(namespace)?;
+        encode_key(key)?;
         let mut map = self.map.lock().unwrap();
         if let Some(ns) = map.get_mut(namespace) {
             ns.remove(key);
@@ -123,6 +129,7 @@ impl Store for MemoryStore {
     }
 
     fn list_keys(&self, namespace: &str) -> Result<Vec<String>, StorageError> {
+        encode_key(namespace)?;
         let map = self.map.lock().unwrap();
         Ok(map
             .get(namespace)
@@ -218,7 +225,7 @@ impl Store for FileStore {
 mod tests {
     use super::*;
 
-    fn check_basic<S: Store>(store: S) {
+    fn check_basic<S: Store>(store: &S) {
         // 初始为空
         assert_eq!(store.get("ns1", "a").unwrap(), None);
         assert!(store.list_keys("ns1").unwrap().is_empty());
@@ -245,7 +252,7 @@ mod tests {
 
     #[test]
     fn memory_store_basic() {
-        check_basic(MemoryStore::new());
+        check_basic(&MemoryStore::new());
     }
 
     #[test]
