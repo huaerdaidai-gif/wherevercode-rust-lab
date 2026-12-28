@@ -188,15 +188,19 @@ pub fn decide(cmd: &Command, emergency_stopped: bool) -> Decision {
     if cmd.target.password_field {
         return Decision::Denied(DenyReason::PasswordField);
     }
-    if cmd.target.is_own_app() {
-        return Decision::Allow;
-    }
     // Cross-app launch is never implicit: opening any app other
     // than our own needs explicit confirmation, whatever the risk.
+    // This gate runs BEFORE the own-app fast path and compares the
+    // package actually being launched (action.package) against
+    // OWN_PACKAGE, so a caller marking the target as our own app
+    // cannot bypass confirmation for launching another app.
     if let Action::OpenApp { package } = &cmd.action {
         if package != OWN_PACKAGE && !cmd.user_confirmed {
             return Decision::NeedsConfirmation;
         }
+    }
+    if cmd.target.is_own_app() {
+        return Decision::Allow;
     }
     if cmd.risk == Risk::Dangerous && !cmd.user_confirmed {
         return Decision::NeedsConfirmation;
@@ -564,6 +568,40 @@ mod tests {
             Ok(Outcome::NeedsConfirmation)
         );
         assert_eq!(exec.calls, 0);
+    }
+
+    #[test]
+    fn open_other_app_from_own_target_cannot_bypass_confirmation() {
+        // Regression: target claims to be our own app, but the
+        // package actually launched is another app. The own-app
+        // fast path must not skip the OpenApp confirmation gate.
+        let mut c = cmd(Target::own_app(), Risk::Normal, false);
+        c.action = Action::OpenApp {
+            package: "com.example.other".to_string(),
+        };
+        assert_eq!(decide(&c, false), Decision::NeedsConfirmation);
+        // Unconfirmed cross-app launch never reaches the executor.
+        let mut engine = HandEngine::new();
+        let mut exec = MockExecutor { calls: 0, fail: false };
+        assert_eq!(
+            engine.submit(1000, &c, &mut exec),
+            Ok(Outcome::NeedsConfirmation)
+        );
+        assert_eq!(exec.calls, 0);
+        // The same launch, explicitly confirmed, is allowed.
+        c.user_confirmed = true;
+        assert_eq!(decide(&c, false), Decision::Allow);
+        assert_eq!(
+            engine.submit(1001, &c, &mut exec),
+            Ok(Outcome::Executed("done".to_string()))
+        );
+        assert_eq!(exec.calls, 1);
+        // Launching our own package stays direct, unconfirmed.
+        let mut own = cmd(Target::own_app(), Risk::Normal, false);
+        own.action = Action::OpenApp {
+            package: OWN_PACKAGE.to_string(),
+        };
+        assert_eq!(decide(&own, false), Decision::Allow);
     }
 
     #[test]
