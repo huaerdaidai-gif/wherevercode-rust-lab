@@ -57,8 +57,6 @@ does not start.
 | Crate | What | Status |
 |---|---|---|
 | `wc-task-core` | Task state machine per `contracts/transitions.json` | ✅ 9 tests |
-| `wc-audit` | Append-only audit log, checksum chain | skeleton + tests |
-| `wc-hand` | Device-execution gate: own-app direct, other-app dangerous needs confirmation, password fields denied, emergency stop | skeleton + tests, real device NOT_RUN |
 
 ## Build
 

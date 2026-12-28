@@ -7,7 +7,16 @@
 //!
 //! Gate rules (owner criteria): actions inside our own app run
 //! directly; dangerous actions in other apps need explicit user
-//! confirmation; password fields are never collected or filled.
+//! confirmation; opening another app always needs confirmation;
+//! password fields are never collected or filled.
+//!
+//! Audit uses the main-branch `wc-audit` API (`AuditEntry` with
+//! `at`/`actor`/`action`, `verify() -> Result<(), u64>`). That
+//! `append` is infallible and unvalidated, so this crate validates
+//! every field before appending and treats a validation failure as
+//! an audit failure (fail-closed). The engine also keeps a length +
+//! head-hash anchor so deleting tail entries is detectable, which
+//! the chain alone cannot see.
 
 use std::fmt;
 use wc_audit::AuditLog;
@@ -182,6 +191,13 @@ pub fn decide(cmd: &Command, emergency_stopped: bool) -> Decision {
     if cmd.target.is_own_app() {
         return Decision::Allow;
     }
+    // Cross-app launch is never implicit: opening any app other
+    // than our own needs explicit confirmation, whatever the risk.
+    if let Action::OpenApp { package } = &cmd.action {
+        if package != OWN_PACKAGE && !cmd.user_confirmed {
+            return Decision::NeedsConfirmation;
+        }
+    }
     if cmd.risk == Risk::Dangerous && !cmd.user_confirmed {
         return Decision::NeedsConfirmation;
     }
@@ -204,10 +220,22 @@ pub enum Outcome {
 
 /// Hand engine: gate + executor + audit, with an emergency-stop latch
 /// that only an explicit `reset_stop` clears.
+/// Longest audit text field this crate will append, in bytes.
+pub const MAX_AUDIT_FIELD_BYTES: usize = 512;
+/// Longest audit detail this crate will append, in bytes.
+pub const MAX_AUDIT_DETAIL_BYTES: usize = 2_048;
+
 #[derive(Debug, Default)]
 pub struct HandEngine {
     stopped: bool,
     audit: AuditLog,
+    /// Tail-deletion anchor: entry count and head hash after the
+    /// last successful append (persist alongside the log).
+    anchor_len: usize,
+    anchor_head: u64,
+    /// Set when execution happened but its audit record failed, or
+    /// any audit append failed after a state change. Never silent.
+    audit_degraded: bool,
 }
 
 impl HandEngine {
@@ -223,14 +251,51 @@ impl HandEngine {
         &self.audit
     }
 
+    pub fn audit_degraded(&self) -> bool {
+        self.audit_degraded
+    }
+
+    /// Anchor to persist with the log: (entry count, head hash).
+    pub fn audit_anchor(&self) -> (usize, u64) {
+        (self.anchor_len, self.anchor_head)
+    }
+
+    /// Restore from a persisted log plus its anchor. A log whose
+    /// tail was deleted still verifies as a chain, but fails
+    /// [`HandEngine::verify_audit`] against the anchor.
+    pub fn restore(audit: AuditLog, anchor_len: usize, anchor_head: u64, stopped: bool) -> Self {
+        HandEngine {
+            stopped,
+            audit,
+            anchor_len,
+            anchor_head,
+            audit_degraded: false,
+        }
+    }
+
+    /// Full audit check: chain integrity plus tail anchor.
+    pub fn verify_audit(&self) -> bool {
+        self.audit.len() == self.anchor_len
+            && self.audit.head_hash() == self.anchor_head
+            && self.audit.verify().is_ok()
+    }
+
     pub fn emergency_stop(&mut self, at_ms: i64, actor: &str) -> Result<(), HandError> {
+        // Latch first: the stop holds even if auditing it fails.
         self.stopped = true;
-        self.record(at_ms, actor, "emergency_stop", "hand", "latch set")
+        let result = self.record(at_ms, actor, "emergency_stop", "hand", "latch set");
+        if result.is_err() {
+            self.audit_degraded = true;
+        }
+        result
     }
 
     pub fn reset_stop(&mut self, at_ms: i64, actor: &str) -> Result<(), HandError> {
+        // Fail-closed: audit first; an audit failure keeps the
+        // emergency stop latched, never releases it unrecorded.
+        self.record(at_ms, actor, "emergency_stop_reset", "hand", "latch cleared")?;
         self.stopped = false;
-        self.record(at_ms, actor, "emergency_stop_reset", "hand", "latch cleared")
+        Ok(())
     }
 
     fn record(
@@ -241,10 +306,35 @@ impl HandEngine {
         subject: &str,
         detail: &str,
     ) -> Result<(), HandError> {
-        self.audit
-            .append(at_ms, actor, kind, subject, detail)
-            .map(|_| ())
-            .map_err(|e| HandError::AuditFailed(e.to_string()))
+        // Main-branch wc-audit append is infallible/unvalidated, so
+        // validate here: any rejection is an audit failure and
+        // nothing is appended.
+        fn check(name: &str, value: &str, max: usize) -> Result<(), HandError> {
+            if value.trim().is_empty() {
+                return Err(HandError::AuditFailed(format!("{name} is empty")));
+            }
+            if value.len() > max {
+                return Err(HandError::AuditFailed(format!("{name} too long")));
+            }
+            if value.chars().any(|c| c.is_control()) {
+                return Err(HandError::AuditFailed(format!(
+                    "{name} contains a control character"
+                )));
+            }
+            Ok(())
+        }
+        if at_ms < 0 {
+            return Err(HandError::AuditFailed("at_ms is negative".to_string()));
+        }
+        check("actor", actor, MAX_AUDIT_FIELD_BYTES)?;
+        check("kind", kind, MAX_AUDIT_FIELD_BYTES)?;
+        check("subject", subject, MAX_AUDIT_FIELD_BYTES)?;
+        let detail = format!("{subject}: {detail}");
+        check("detail", &detail, MAX_AUDIT_DETAIL_BYTES)?;
+        self.audit.append(at_ms as u64, actor, kind, detail);
+        self.anchor_len = self.audit.len();
+        self.anchor_head = self.audit.head_hash();
+        Ok(())
     }
 
     /// Run one command through validation, the gate and (only on
@@ -282,19 +372,25 @@ impl HandEngine {
                 self.record(at_ms, &cmd.actor, "hand_allowed", &cmd.id, "gate allow")?;
                 match executor.execute(cmd) {
                     Ok(report) => {
-                        self.record(at_ms, &cmd.actor, "hand_executed", &cmd.id, "ok")?;
+                        // Executed but unrecorded is not success:
+                        // surface the audit failure and mark state.
+                        if let Err(err) =
+                            self.record(at_ms, &cmd.actor, "hand_executed", &cmd.id, &report)
+                        {
+                            self.audit_degraded = true;
+                            return Err(err);
+                        }
                         Ok(Outcome::Executed(report))
                     }
                     Err(err) => {
                         // Executor errors surface, never swallowed; the
                         // failure itself is audited best-effort.
-                        let _ = self.record(
-                            at_ms,
-                            &cmd.actor,
-                            "hand_failed",
-                            &cmd.id,
-                            &err.to_string(),
-                        );
+                        if self
+                            .record(at_ms, &cmd.actor, "hand_failed", &cmd.id, &err.to_string())
+                            .is_err()
+                        {
+                            self.audit_degraded = true;
+                        }
                         Err(err)
                     }
                 }
@@ -386,7 +482,7 @@ mod tests {
             Ok(Outcome::Executed("done".to_string()))
         );
         assert_eq!(exec.calls, 1);
-        assert!(engine.audit().verify_chain());
+        assert!(engine.verify_audit());
     }
 
     #[test]
@@ -418,7 +514,101 @@ mod tests {
             engine.submit(1000, &c, &mut exec),
             Err(HandError::ExecutorFailed("device offline".to_string()))
         );
-        assert_eq!(engine.audit().by_kind("hand_failed").count(), 1);
-        assert!(engine.audit().verify_chain());
+        assert_eq!(engine.audit().entries().iter().filter(|e| e.action() == "hand_failed").count(), 1);
+        assert!(engine.verify_audit());
+    }
+
+    #[test]
+    fn reset_stop_audit_failure_keeps_stop_latched() {
+        let mut engine = HandEngine::new();
+        engine.emergency_stop(1000, "feng").expect("stop");
+        // Empty actor fails audit validation: reset must be refused.
+        assert!(matches!(
+            engine.reset_stop(1001, " "),
+            Err(HandError::AuditFailed(_))
+        ));
+        assert!(engine.is_stopped());
+        let mut exec = MockExecutor { calls: 0, fail: false };
+        let c = cmd(Target::own_app(), Risk::Normal, true);
+        assert_eq!(
+            engine.submit(1002, &c, &mut exec),
+            Ok(Outcome::Denied(DenyReason::EmergencyStop))
+        );
+        assert_eq!(exec.calls, 0);
+    }
+
+    #[test]
+    fn open_other_app_needs_confirmation() {
+        let mut c = cmd(other_app(), Risk::Normal, false);
+        c.action = Action::OpenApp {
+            package: "com.example.other".to_string(),
+        };
+        assert_eq!(decide(&c, false), Decision::NeedsConfirmation);
+        c.user_confirmed = true;
+        assert_eq!(decide(&c, false), Decision::Allow);
+        // Opening our own app stays direct.
+        let mut own = cmd(Target::own_app(), Risk::Normal, false);
+        own.action = Action::OpenApp {
+            package: OWN_PACKAGE.to_string(),
+        };
+        assert_eq!(decide(&own, false), Decision::Allow);
+        // Unconfirmed cross-app launch never reaches the executor.
+        let mut engine = HandEngine::new();
+        let mut exec = MockExecutor { calls: 0, fail: false };
+        let mut unconfirmed = cmd(other_app(), Risk::Normal, false);
+        unconfirmed.action = Action::OpenApp {
+            package: "com.example.other".to_string(),
+        };
+        assert_eq!(
+            engine.submit(1000, &unconfirmed, &mut exec),
+            Ok(Outcome::NeedsConfirmation)
+        );
+        assert_eq!(exec.calls, 0);
+    }
+
+    #[test]
+    fn tail_deletion_detected_by_anchor() {
+        let mut engine = HandEngine::new();
+        engine.emergency_stop(1000, "feng").expect("stop");
+        engine.reset_stop(1001, "feng").expect("reset");
+        assert!(engine.verify_audit());
+        let (anchor_len, anchor_head) = engine.audit_anchor();
+        let entries = engine.audit().entries().to_vec();
+        // Intact restore verifies.
+        let intact = HandEngine::restore(
+            AuditLog::from_entries(entries.clone()),
+            anchor_len,
+            anchor_head,
+            false,
+        );
+        assert!(intact.verify_audit());
+        // Tail-truncated log still chains, but anchor catches it.
+        let truncated = HandEngine::restore(
+            AuditLog::from_entries(entries[..entries.len() - 1].to_vec()),
+            anchor_len,
+            anchor_head,
+            false,
+        );
+        assert!(truncated.audit().verify().is_ok());
+        assert!(!truncated.verify_audit());
+    }
+
+    struct BadReportExecutor;
+    impl Executor for BadReportExecutor {
+        fn execute(&mut self, _cmd: &Command) -> Result<String, HandError> {
+            Ok("bad\nreport".to_string())
+        }
+    }
+
+    #[test]
+    fn executed_but_audit_failed_is_error_not_success() {
+        let mut engine = HandEngine::new();
+        let mut exec = BadReportExecutor;
+        let c = cmd(Target::own_app(), Risk::Normal, true);
+        assert!(matches!(
+            engine.submit(1000, &c, &mut exec),
+            Err(HandError::AuditFailed(_))
+        ));
+        assert!(engine.audit_degraded());
     }
 }

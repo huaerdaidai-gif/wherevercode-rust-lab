@@ -1,256 +1,369 @@
-//! wc-audit: append-only audit log with a checksum chain (std only).
+//! Append-only audit log hash chain: pure types and verification, no IO.
 //!
-//! Every event gets a monotonic sequence number starting at 1 and a
-//! checksum chained to the previous event, so silent edits, deletions
-//! or reordering of recorded history are detectable via
-//! [`AuditLog::verify_chain`]. The checksum is FNV-1a: tamper-evidence
-//! for local bookkeeping, not a cryptographic signature.
+//! Each [`AuditEntry`] carries a monotonically increasing `seq` (starting
+//! at 0), a caller-supplied timestamp `at`, `actor` / `action` / `detail`
+//! strings, the previous entry's `hash` as `prev_hash`, and its own `hash`.
+//! [`AuditLog::append`] fills in `seq`, `prev_hash` and `hash`
+//! automatically; [`AuditLog::verify`] re-checks the whole chain and
+//! reports the first bad `seq`.
+//!
+//! Hash choice: FNV-1a 64-bit, implemented here with zero dependencies.
+//! The canonical byte layout hashed for an entry is, in order:
+//! `seq` (u64 LE), `at` (u64 LE), `prev_hash` (u64 LE), then each of
+//! `actor`, `action`, `detail` as a u64 LE byte length followed by its
+//! UTF-8 bytes. Length prefixes keep field boundaries unambiguous, so
+//! `actor="ab", action="c"` and `actor="a", action="bc"` hash differently.
+//!
+//! FNV-1a is not cryptographic: the chain is tamper-evident against
+//! accidental corruption and naive edits, but an attacker who can rewrite
+//! entries can also recompute the chain. Use a keyed hash or signatures
+//! on top if adversarial tamper resistance is required.
+//!
+//! This crate performs no IO and reads no clock: persistence and the
+//! meaning of `at` (for example Unix milliseconds) are the caller's job.
 
-use std::fmt;
+/// FNV-1a 64-bit offset basis; also the starting value of every entry hash.
+pub const FNV1A64_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
 
-/// Maximum length of any single text field, in bytes.
-pub const MAX_FIELD_BYTES: usize = 512;
-/// Maximum length of the free-form detail field, in bytes.
-pub const MAX_DETAIL_BYTES: usize = 2048;
+/// FNV-1a 64-bit prime.
+pub const FNV1A64_PRIME: u64 = 0x0000_0100_0000_01b3;
 
-/// Why an append was rejected. Rejection is fail-closed: nothing is
-/// recorded and the sequence does not advance.
+/// `prev_hash` of the first entry (`seq == 0`).
+pub const GENESIS_PREV_HASH: u64 = 0;
+
+/// One audit record. Fields are private; use the read-only accessors.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AuditError {
-    /// A required field was empty or only whitespace.
-    EmptyField(&'static str),
-    /// A field exceeded its byte limit.
-    FieldTooLong(&'static str),
-    /// A field contained a control character.
-    ControlChar(&'static str),
+pub struct AuditEntry {
+    seq: u64,
+    at: u64,
+    actor: String,
+    action: String,
+    detail: String,
+    prev_hash: u64,
+    hash: u64,
 }
 
-impl fmt::Display for AuditError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            AuditError::EmptyField(name) => write!(f, "audit field {name} is empty"),
-            AuditError::FieldTooLong(name) => write!(f, "audit field {name} is too long"),
-            AuditError::ControlChar(name) => {
-                write!(f, "audit field {name} contains a control character")
-            }
+impl AuditEntry {
+    /// Rebuild an entry from stored parts, e.g. after loading it from
+    /// disk. Nothing is validated here; put the entries into an
+    /// [`AuditLog`] with [`AuditLog::from_entries`] and call
+    /// [`AuditLog::verify`] to check them.
+    pub fn from_parts(
+        seq: u64,
+        at: u64,
+        actor: impl Into<String>,
+        action: impl Into<String>,
+        detail: impl Into<String>,
+        prev_hash: u64,
+        hash: u64,
+    ) -> Self {
+        Self {
+            seq,
+            at,
+            actor: actor.into(),
+            action: action.into(),
+            detail: detail.into(),
+            prev_hash,
+            hash,
         }
     }
-}
 
-impl std::error::Error for AuditError {}
-
-fn validate(name: &'static str, value: &str, max_bytes: usize) -> Result<(), AuditError> {
-    if value.trim().is_empty() {
-        return Err(AuditError::EmptyField(name));
-    }
-    if value.len() > max_bytes {
-        return Err(AuditError::FieldTooLong(name));
-    }
-    if value.chars().any(|c| c.is_control()) {
-        return Err(AuditError::ControlChar(name));
-    }
-    Ok(())
-}
-
-/// One recorded audit event. Fields are read-only outside this crate;
-/// history is only ever appended.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AuditEvent {
-    seq: u64,
-    at_ms: i64,
-    actor: String,
-    kind: String,
-    subject: String,
-    detail: String,
-    checksum: u64,
-}
-
-impl AuditEvent {
+    /// Position in the chain, starting at 0 and increasing by 1 per entry.
     pub fn seq(&self) -> u64 {
         self.seq
     }
-    pub fn at_ms(&self) -> i64 {
-        self.at_ms
+
+    /// Caller-supplied timestamp (for example Unix milliseconds).
+    pub fn at(&self) -> u64 {
+        self.at
     }
+
+    /// Who performed the action.
     pub fn actor(&self) -> &str {
         &self.actor
     }
-    pub fn kind(&self) -> &str {
-        &self.kind
+
+    /// What was done.
+    pub fn action(&self) -> &str {
+        &self.action
     }
-    pub fn subject(&self) -> &str {
-        &self.subject
-    }
+
+    /// Free-form detail for the action.
     pub fn detail(&self) -> &str {
         &self.detail
     }
-    pub fn checksum(&self) -> u64 {
-        self.checksum
+
+    /// Hash of the previous entry, or [`GENESIS_PREV_HASH`] for `seq == 0`.
+    pub fn prev_hash(&self) -> u64 {
+        self.prev_hash
+    }
+
+    /// FNV-1a 64-bit hash of this entry, as described in the crate docs.
+    pub fn hash(&self) -> u64 {
+        self.hash
     }
 }
 
-fn fnv1a(mut hash: u64, bytes: &[u8]) -> u64 {
-    for &b in bytes {
-        hash ^= u64::from(b);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    hash
-}
-
-fn checksum(prev: u64, seq: u64, at_ms: i64, actor: &str, kind: &str, subject: &str, detail: &str) -> u64 {
-    let mut hash = fnv1a(0xcbf2_9ce4_8422_2325, &prev.to_le_bytes());
-    hash = fnv1a(hash, &seq.to_le_bytes());
-    hash = fnv1a(hash, &at_ms.to_le_bytes());
-    for field in [actor, kind, subject, detail] {
-        hash = fnv1a(hash, field.as_bytes());
-        hash = fnv1a(hash, &[0xff]);
-    }
-    hash
-}
-
-/// Append-only audit log. There is deliberately no update or delete.
-#[derive(Debug, Default)]
+/// An append-only chain of [`AuditEntry`] values.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AuditLog {
-    events: Vec<AuditEvent>,
+    entries: Vec<AuditEntry>,
 }
 
 impl AuditLog {
+    /// An empty log; [`AuditLog::verify`] on it succeeds.
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            entries: Vec::new(),
+        }
     }
 
+    /// Wrap previously stored entries without validating them. Call
+    /// [`AuditLog::verify`] to check the chain.
+    pub fn from_entries(entries: Vec<AuditEntry>) -> Self {
+        Self { entries }
+    }
+
+    /// Number of entries in the chain.
     pub fn len(&self) -> usize {
-        self.events.len()
+        self.entries.len()
     }
 
+    /// Whether the chain has no entries yet.
     pub fn is_empty(&self) -> bool {
-        self.events.is_empty()
+        self.entries.is_empty()
     }
 
-    pub fn events(&self) -> &[AuditEvent] {
-        &self.events
+    /// All entries in chain order, read-only.
+    pub fn entries(&self) -> &[AuditEntry] {
+        &self.entries
     }
 
-    /// Append one event. `at_ms` is caller-supplied wall-clock
-    /// milliseconds so tests and shells control the clock source.
-    /// Returns the assigned sequence number.
+    /// Hash of the last entry, or [`GENESIS_PREV_HASH`] when empty.
+    /// This is the `prev_hash` the next appended entry will carry.
+    pub fn head_hash(&self) -> u64 {
+        self.entries.last().map_or(GENESIS_PREV_HASH, |e| e.hash)
+    }
+
+    /// Append a record, assigning the next `seq`, chaining `prev_hash`
+    /// to the current head, and computing `hash`. Returns the stored
+    /// entry. `at` is not checked for monotonicity; only `seq` is
+    /// guaranteed monotonic.
     pub fn append(
         &mut self,
-        at_ms: i64,
-        actor: &str,
-        kind: &str,
-        subject: &str,
-        detail: &str,
-    ) -> Result<u64, AuditError> {
-        validate("actor", actor, MAX_FIELD_BYTES)?;
-        validate("kind", kind, MAX_FIELD_BYTES)?;
-        validate("subject", subject, MAX_FIELD_BYTES)?;
-        validate("detail", detail, MAX_DETAIL_BYTES)?;
-        let seq = self.events.len() as u64 + 1;
-        let prev = self.events.last().map_or(0, |e| e.checksum);
-        let sum = checksum(prev, seq, at_ms, actor, kind, subject, detail);
-        self.events.push(AuditEvent {
+        at: u64,
+        actor: impl Into<String>,
+        action: impl Into<String>,
+        detail: impl Into<String>,
+    ) -> &AuditEntry {
+        let seq = self.entries.len() as u64;
+        let prev_hash = self.head_hash();
+        let actor = actor.into();
+        let action = action.into();
+        let detail = detail.into();
+        let hash = compute_entry_hash(seq, at, &actor, &action, &detail, prev_hash);
+        self.entries.push(AuditEntry {
             seq,
-            at_ms,
-            actor: actor.to_string(),
-            kind: kind.to_string(),
-            subject: subject.to_string(),
-            detail: detail.to_string(),
-            checksum: sum,
+            at,
+            actor,
+            action,
+            detail,
+            prev_hash,
+            hash,
         });
-        Ok(seq)
+        self.entries.last().expect("entry just pushed")
     }
 
-    /// Recompute the whole chain. `false` means recorded history was
-    /// edited, reordered or truncated after the fact.
-    pub fn verify_chain(&self) -> bool {
-        let mut prev = 0u64;
-        for (index, event) in self.events.iter().enumerate() {
-            let expected_seq = index as u64 + 1;
-            if event.seq != expected_seq {
-                return false;
+    /// Verify the whole chain: every `seq` equals its position, every
+    /// `prev_hash` equals the previous entry's `hash` (or
+    /// [`GENESIS_PREV_HASH`] for the first), and every `hash` recomputes
+    /// from the entry's fields.
+    ///
+    /// On failure returns `Err(seq)` with the expected `seq` of the
+    /// first bad entry, so a tampered `seq` field is reported at the
+    /// position where the chain first breaks.
+    pub fn verify(&self) -> Result<(), u64> {
+        let mut prev_hash = GENESIS_PREV_HASH;
+        for (index, entry) in self.entries.iter().enumerate() {
+            let expected_seq = index as u64;
+            if entry.seq != expected_seq || entry.prev_hash != prev_hash {
+                return Err(expected_seq);
             }
-            let sum = checksum(
-                prev,
-                event.seq,
-                event.at_ms,
-                &event.actor,
-                &event.kind,
-                &event.subject,
-                &event.detail,
+            let recomputed = compute_entry_hash(
+                entry.seq,
+                entry.at,
+                &entry.actor,
+                &entry.action,
+                &entry.detail,
+                entry.prev_hash,
             );
-            if sum != event.checksum {
-                return false;
+            if entry.hash != recomputed {
+                return Err(expected_seq);
             }
-            prev = event.checksum;
+            prev_hash = entry.hash;
         }
-        true
+        Ok(())
     }
+}
 
-    pub fn by_subject<'a>(&'a self, subject: &'a str) -> impl Iterator<Item = &'a AuditEvent> {
-        self.events.iter().filter(move |e| e.subject == subject)
+/// Compute an entry hash from its parts, using the canonical layout
+/// described in the crate docs. Exposed so stored entries can be checked
+/// without building an [`AuditLog`].
+pub fn compute_entry_hash(
+    seq: u64,
+    at: u64,
+    actor: &str,
+    action: &str,
+    detail: &str,
+    prev_hash: u64,
+) -> u64 {
+    let mut hash = FNV1A64_OFFSET_BASIS;
+    hash = fnv1a64_update(hash, &seq.to_le_bytes());
+    hash = fnv1a64_update(hash, &at.to_le_bytes());
+    hash = fnv1a64_update(hash, &prev_hash.to_le_bytes());
+    for field in [actor, action, detail] {
+        hash = fnv1a64_update(hash, &(field.len() as u64).to_le_bytes());
+        hash = fnv1a64_update(hash, field.as_bytes());
     }
+    hash
+}
 
-    pub fn by_kind<'a>(&'a self, kind: &'a str) -> impl Iterator<Item = &'a AuditEvent> {
-        self.events.iter().filter(move |e| e.kind == kind)
+fn fnv1a64_update(mut hash: u64, bytes: &[u8]) -> u64 {
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(FNV1A64_PRIME);
     }
+    hash
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn log_with_two() -> AuditLog {
+    fn sample_log() -> AuditLog {
         let mut log = AuditLog::new();
-        assert_eq!(log.append(1000, "muse4", "claimed", "task-1", "round 1"), Ok(1));
-        assert_eq!(log.append(2000, "muse4", "submitted", "task-1", "branch x"), Ok(2));
+        log.append(1_700_000_000_000, "alice", "login", "from 10.0.0.1");
+        log.append(1_700_000_001_000, "alice", "arm", "raw control");
+        log.append(1_700_000_002_000, "bob", "logout", "");
         log
     }
 
     #[test]
-    fn append_assigns_monotonic_seq_and_chain_verifies() {
-        let log = log_with_two();
-        assert_eq!(log.len(), 2);
-        assert!(!log.is_empty());
-        assert!(log.verify_chain());
-        assert_eq!(log.events()[0].actor(), "muse4");
-        assert_eq!(log.events()[1].at_ms(), 2000);
-    }
-
-    #[test]
-    fn invalid_fields_rejected_without_advancing_seq() {
-        let mut log = AuditLog::new();
-        assert_eq!(
-            log.append(0, " ", "claimed", "task-1", "d"),
-            Err(AuditError::EmptyField("actor"))
-        );
-        assert_eq!(
-            log.append(0, "a", "claimed", "task-1", "bad\ndetail"),
-            Err(AuditError::ControlChar("detail"))
-        );
-        let long = "x".repeat(MAX_FIELD_BYTES + 1);
-        assert_eq!(
-            log.append(0, "a", &long, "task-1", "d"),
-            Err(AuditError::FieldTooLong("kind"))
-        );
+    fn empty_chain_verifies() {
+        let log = AuditLog::new();
         assert!(log.is_empty());
-        assert_eq!(log.append(0, "a", "claimed", "task-1", "d"), Ok(1));
+        assert_eq!(log.len(), 0);
+        assert_eq!(log.head_hash(), GENESIS_PREV_HASH);
+        assert_eq!(log.verify(), Ok(()));
     }
 
     #[test]
-    fn tampered_history_fails_verification() {
-        let mut log = log_with_two();
-        log.events[0].detail = "rewritten".to_string();
-        assert!(!log.verify_chain());
+    fn append_chains_prev_hash_and_hash() {
+        let log = sample_log();
+        assert_eq!(log.len(), 3);
+        let entries = log.entries();
+        assert_eq!(entries[0].prev_hash(), GENESIS_PREV_HASH);
+        assert_eq!(entries[1].prev_hash(), entries[0].hash());
+        assert_eq!(entries[2].prev_hash(), entries[1].hash());
+        assert_eq!(log.head_hash(), entries[2].hash());
+        for entry in entries {
+            assert_eq!(
+                entry.hash(),
+                compute_entry_hash(
+                    entry.seq(),
+                    entry.at(),
+                    entry.actor(),
+                    entry.action(),
+                    entry.detail(),
+                    entry.prev_hash(),
+                )
+            );
+        }
+        assert_eq!(entries[0].actor(), "alice");
+        assert_eq!(entries[1].action(), "arm");
+        assert_eq!(entries[2].detail(), "");
+        assert_eq!(log.verify(), Ok(()));
     }
 
     #[test]
-    fn queries_filter_by_subject_and_kind() {
-        let mut log = log_with_two();
-        log.append(3000, "chatgpt", "verdict", "task-2", "approve")
-            .expect("append");
-        assert_eq!(log.by_subject("task-1").count(), 2);
-        assert_eq!(log.by_kind("verdict").count(), 1);
-        assert_eq!(log.by_subject("missing").count(), 0);
+    fn seq_is_monotonic_from_zero() {
+        let mut log = AuditLog::new();
+        for expected in 0..5u64 {
+            let entry = log.append(expected, "a", "act", "d");
+            assert_eq!(entry.seq(), expected);
+        }
+        let seqs: Vec<u64> = log.entries().iter().map(|e| e.seq()).collect();
+        assert_eq!(seqs, vec![0, 1, 2, 3, 4]);
+        assert_eq!(log.verify(), Ok(()));
+    }
+
+    #[test]
+    fn tampered_detail_is_detected_at_its_seq() {
+        let mut log = sample_log();
+        log.entries[1].detail = "rewritten".to_string();
+        assert_eq!(log.verify(), Err(1));
+    }
+
+    #[test]
+    fn tampered_actor_and_at_are_detected() {
+        let mut log = sample_log();
+        log.entries[0].actor = "mallory".to_string();
+        assert_eq!(log.verify(), Err(0));
+
+        let mut log = sample_log();
+        log.entries[2].at += 1;
+        assert_eq!(log.verify(), Err(2));
+    }
+
+    #[test]
+    fn tampered_prev_hash_and_hash_are_detected() {
+        let mut log = sample_log();
+        log.entries[2].prev_hash ^= 1;
+        assert_eq!(log.verify(), Err(2));
+
+        let mut log = sample_log();
+        log.entries[1].hash ^= 1;
+        assert_eq!(log.verify(), Err(1));
+    }
+
+    #[test]
+    fn tampered_seq_is_reported_at_expected_position() {
+        let mut log = sample_log();
+        log.entries[1].seq = 99;
+        assert_eq!(log.verify(), Err(1));
+    }
+
+    #[test]
+    fn verify_reports_first_bad_seq() {
+        let mut log = sample_log();
+        log.entries[2].detail = "late edit".to_string();
+        log.entries[1].detail = "early edit".to_string();
+        assert_eq!(log.verify(), Err(1));
+    }
+
+    #[test]
+    fn field_boundaries_are_unambiguous() {
+        let a = compute_entry_hash(0, 1, "ab", "c", "", GENESIS_PREV_HASH);
+        let b = compute_entry_hash(0, 1, "a", "bc", "", GENESIS_PREV_HASH);
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn restored_entries_verify_and_catch_edits() {
+        let log = sample_log();
+        let restored = AuditLog::from_entries(log.entries().to_vec());
+        assert_eq!(restored.verify(), Ok(()));
+
+        let mut parts: Vec<AuditEntry> = log.entries().to_vec();
+        parts[1] = AuditEntry::from_parts(
+            parts[1].seq(),
+            parts[1].at(),
+            parts[1].actor(),
+            "disarm",
+            parts[1].detail(),
+            parts[1].prev_hash(),
+            parts[1].hash(),
+        );
+        assert_eq!(AuditLog::from_entries(parts).verify(), Err(1));
     }
 }
