@@ -46,7 +46,13 @@ impl From<io::Error> for StorageError {
 }
 
 /// 单段名称（命名空间或键）最大字节数。
-const MAX_NAME_LEN: usize = 255;
+///
+/// 名称以 hex 编码落盘，编码后长度为原字节数的 2 倍；键文件写入时
+/// 还要加 `.tmp` 后缀（4 字节）。为保证编码后组件（含临时文件后缀）
+/// 不超过常见文件系统 `NAME_MAX = 255`，原名称上限取 125 字节：
+/// 125 * 2 + 4 = 254 <= 255。命名空间与键统一此上限，保证
+/// `MemoryStore` 与 `FileStore` 接受的名称集合一致。
+const MAX_NAME_LEN: usize = 125;
 
 /// 校验并编码命名空间/键名：hex 编码，防止路径穿越等安全问题。
 fn encode_name(name: &str) -> Result<String, StorageError> {
@@ -368,6 +374,39 @@ mod tests {
     }
 
     #[test]
+    fn hex_encoded_name_length_boundary() {
+        // 编码后组件上限：MAX_NAME_LEN * 2 + ".tmp".len() <= 255。
+        assert!(MAX_NAME_LEN * 2 + ".tmp".len() <= 255);
+        let dir = temp_dir(8);
+        let file = FileStore::new(&dir).unwrap();
+        let mem = MemoryStore::new();
+
+        // 合法边界 125 字节：键与命名空间在 FileStore 上均可实际创建/读写。
+        let max_key = "k".repeat(MAX_NAME_LEN);
+        let max_ns = "n".repeat(MAX_NAME_LEN);
+        file.put("ns", &max_key, b"v".to_vec()).unwrap();
+        assert_eq!(file.get("ns", &max_key).unwrap(), Some(b"v".to_vec()));
+        assert_eq!(file.list_keys("ns").unwrap(), vec![max_key.clone()]);
+        file.put(&max_ns, "k", b"v".to_vec()).unwrap();
+        assert_eq!(file.get(&max_ns, "k").unwrap(), Some(b"v".to_vec()));
+        assert_eq!(file.list_keys(&max_ns).unwrap(), vec!["k".to_string()]);
+
+        // 越界 126 / 128 / 255 字节：键与命名空间均拒绝，且不落盘。
+        for len in [MAX_NAME_LEN + 1, 128, 255] {
+            let long = "k".repeat(len);
+            assert!(file.put("ns", &long, b"v".to_vec()).is_err(), "key len {len}");
+            assert!(file.get("ns", &long).is_err(), "key len {len}");
+            assert!(file.put(&long, "k", b"v".to_vec()).is_err(), "ns len {len}");
+            assert!(file.list_keys(&long).is_err(), "ns len {len}");
+            // MemoryStore 与 FileStore 接受集合一致。
+            assert!(mem.put("ns", &long, b"v".to_vec()).is_err(), "mem key {len}");
+            assert!(mem.put(&long, "k", b"v".to_vec()).is_err(), "mem ns {len}");
+        }
+        assert_eq!(file.list_keys("ns").unwrap(), vec![max_key]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn file_store_overwrite_is_atomic_visibility() {
         let dir = temp_dir(5);
         let store = FileStore::new(&dir).unwrap();
@@ -394,13 +433,15 @@ mod tests {
         for k in ["z", "a", "m", "中文"] {
             store.put("ns", k, b"v".to_vec()).unwrap();
         }
+        // 排序返回：按 Rust String 字典序 a < m < z < 中文。
         assert_eq!(
             store.list_keys("ns").unwrap(),
-            vec!["m".to_string(), "z".to_string(), "a".to_string(), "中文".to_string()]
-                .into_iter()
-                .collect::<Vec<_>>()
-                .into_iter()
-                .collect::<Vec<_>>()
+            vec![
+                "a".to_string(),
+                "m".to_string(),
+                "z".to_string(),
+                "中文".to_string()
+            ]
         );
         let _ = fs::remove_dir_all(&dir);
     }
