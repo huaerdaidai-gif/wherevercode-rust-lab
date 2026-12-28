@@ -216,3 +216,30 @@ fn error_status_mapping_follows_contract() {
         .unwrap_err();
     assert_eq!((err.status(), err.code()), (422, "evidence_required"));
 }
+
+#[test]
+fn claim_replay_requires_original_caller() {
+    let mut s = svc();
+    let id = start_with_reviewer(&mut s, 100);
+    s.claim_task(&id, "dev1", Some("a1"), 200).unwrap();
+    let lease = s.get(&id).unwrap().lease_until();
+    let version = s.get(&id).unwrap().version();
+
+    // Same caller replaying the same attempt_id is an idempotent no-op:
+    // no lease renewal, no version bump.
+    assert_eq!(s.claim_task(&id, "dev1", Some("a1"), 300).unwrap(), id);
+    assert_eq!(s.get(&id).unwrap().lease_until(), lease);
+    assert_eq!(s.get(&id).unwrap().version(), version);
+
+    // A different caller holding the same attempt_id must not replay the
+    // recorded success; the task stays invisible (404) and unchanged.
+    for foreign in ["dev2", "rev1"] {
+        let err = s.claim_task(&id, foreign, Some("a1"), 300).unwrap_err();
+        assert_eq!((err.status(), err.code()), (404, "task_not_found"));
+    }
+    let t = s.get(&id).unwrap();
+    assert_eq!(t.state(), State::Claimed);
+    assert_eq!(t.claimed_by_id(), Some("dev1"));
+    assert_eq!(t.lease_until(), lease);
+    assert_eq!(t.version(), version);
+}

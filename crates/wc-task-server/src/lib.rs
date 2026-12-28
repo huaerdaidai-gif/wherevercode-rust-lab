@@ -924,7 +924,7 @@ pub struct TaskService {
     order: Vec<String>,
     events: Vec<TaskEvent>,
     dispatch_index: HashMap<DispatchKey, (String, DispatchFingerprint)>,
-    action_index: HashMap<ActionKey, String>,
+    action_index: HashMap<ActionKey, (String, String)>,
     known_agents: Vec<String>,
     has_pack_agent: bool,
     next_seq: u64,
@@ -1055,14 +1055,24 @@ impl TaskService {
         Ok(())
     }
 
-    /// Action idempotency: replay returns the recorded task id without
-    /// re-applying; a fresh key records after a successful apply.
-    fn action_replay(&self, key: &ActionKey) -> Option<String> {
-        self.action_index.get(key).cloned()
+    /// Action idempotency: a replay by the caller that first applied the
+    /// action returns the recorded task id without re-applying. A replay
+    /// under a different caller is treated as invisible (`task_not_found`)
+    /// so an idempotency key alone can never leak or claim a task.
+    /// A fresh key records (task id, caller id) after a successful apply.
+    fn action_replay(&self, key: &ActionKey, caller_id: &str) -> Result<Option<String>> {
+        match self.action_index.get(key) {
+            None => Ok(None),
+            Some((task_id, recorded_caller)) if recorded_caller == caller_id => {
+                Ok(Some(task_id.clone()))
+            }
+            Some(_) => Err(TaskError::not_found()),
+        }
     }
 
-    fn action_record(&mut self, key: ActionKey, task_id: &str) {
-        self.action_index.insert(key, task_id.to_string());
+    fn action_record(&mut self, key: ActionKey, task_id: &str, caller_id: &str) {
+        self.action_index
+            .insert(key, (task_id.to_string(), caller_id.to_string()));
     }
 
     fn make_record(&self, p: NewRecord<'_>) -> TaskRecord {
@@ -1301,7 +1311,7 @@ impl TaskService {
             None => None,
         };
         if let Some(key) = &action_key {
-            if let Some(existing) = self.action_replay(key) {
+            if let Some(existing) = self.action_replay(key, caller_id)? {
                 return Ok(existing);
             }
         }
@@ -1322,7 +1332,7 @@ impl TaskService {
             }
             task.bump(now);
             if let Some(key) = action_key {
-                self.action_record(key, task_id);
+                self.action_record(key, task_id, caller_id);
             }
             return Ok(task_id.to_string());
         }
@@ -1352,7 +1362,7 @@ impl TaskService {
         task.clear_reservation();
         task.bump(now);
         if let Some(key) = action_key {
-            self.action_record(key, task_id);
+            self.action_record(key, task_id, caller_id);
         }
         self.push_event(task_id, "claimed", "", now);
         Ok(task_id.to_string())
@@ -2261,7 +2271,8 @@ mod tests {
         // Summary but no branch/commit/pr -> 422.
         let ev = Evidence::new().summary("做完了").unwrap();
         let err = s
-            .submit_work(&id, "dev1", ev, Fence::new(), 300).unwrap_err();
+            .submit_work(&id, "dev1", ev, Fence::new(), 300)
+            .unwrap_err();
         assert_eq!(err.code(), "evidence_required");
         // Bad commit format rejected at construction.
         assert!(Evidence::new().commit_sha("xyz!").is_err());
