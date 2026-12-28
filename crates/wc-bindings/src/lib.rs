@@ -243,14 +243,11 @@ impl CoreHandle {
         Ok(())
     }
 
-    /// Return a diagnostic string without requiring platform-specific types.
-    pub fn health_check(&self) -> String {
-        format!("wc-bindings v{}", env!("CARGO_PKG_VERSION"))
-    }
-
-    /// Lifecycle-checked health check for FFI callers.
-    pub fn checked_health_check(&self) -> Result<String, BindingError> {
-        with_active(self, || self.health_check())
+    /// Return a diagnostic string only while the handle is active.
+    pub fn health_check(&self) -> Result<String, BindingError> {
+        with_active(self, || {
+            format!("wc-bindings v{}", env!("CARGO_PKG_VERSION"))
+        })
     }
 
     /// Lifecycle-checked state echo with structured error mapping.
@@ -318,10 +315,7 @@ mod tests {
         assert_eq!(handle.state(), Ok(HandleState::Closed));
         assert_eq!(handle.close(), Err(BindingError::AlreadyClosed));
         assert_eq!(handle.validate(), Err(BindingError::HandleClosed));
-        assert_eq!(
-            handle.checked_health_check(),
-            Err(BindingError::HandleClosed)
-        );
+        assert_eq!(handle.health_check(), Err(BindingError::HandleClosed));
         assert_eq!(
             handle.echo_task_state_checked(0),
             Err(BindingError::HandleClosed)
@@ -350,7 +344,7 @@ mod tests {
     #[test]
     fn health_check_contains_name_and_version() {
         let handle = CoreHandle::new().expect("id available");
-        let msg = handle.health_check();
+        let msg = handle.health_check().expect("active handle");
         assert!(msg.contains("wc-bindings"));
         assert!(msg.contains(env!("CARGO_PKG_VERSION")));
     }
