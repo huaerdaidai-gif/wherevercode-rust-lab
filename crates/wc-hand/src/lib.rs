@@ -51,6 +51,16 @@ pub enum Risk {
 }
 
 /// Where the action lands.
+///
+/// Contract: neither `Command` nor `Target` carries a
+/// caller-supplied `is_own_app` boolean. There is no self-reported
+/// own-app flag for a caller to set, and none may be trusted if an
+/// adapter ever adds one: own-app status is always derived here by
+/// comparing a package id against [`OWN_PACKAGE`]
+/// (`Target::is_own_app()` derives from `target.package`, and the
+/// `OpenApp` gate compares `action.package` directly). A caller
+/// claiming "this is our own app" therefore cannot bypass the
+/// cross-app launch confirmation gate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
     pub package: String,
@@ -66,6 +76,12 @@ impl Target {
         }
     }
 
+    /// Derived, never caller-claimed: true iff `target.package`
+    /// is exactly [`OWN_PACKAGE`]. Note this describes the target,
+    /// not the package an `OpenApp` action would launch; the gate
+    /// judges `OpenApp` by `action.package` alone, so
+    /// `is_own_app() == true` here does not authorize launching
+    /// another app without confirmation.
     pub fn is_own_app(&self) -> bool {
         self.package == OWN_PACKAGE
     }
@@ -190,10 +206,14 @@ pub fn decide(cmd: &Command, emergency_stopped: bool) -> Decision {
     }
     // OpenApp is decided solely by the package actually being
     // launched (action.package == OWN_PACKAGE), never by
-    // target.package: a caller marking the target as our own app
-    // cannot bypass confirmation for launching another app, and a
-    // foreign target does not block launching our own package.
-    // Cross-app launch is never implicit, whatever the risk.
+    // target.package and never by any caller-claimed is_own_app
+    // flag (the input contract has no such field; see `Target`):
+    // a caller marking the target as our own app cannot bypass
+    // confirmation for launching another app, and a foreign target
+    // does not block launching our own package. This confirmation
+    // gate runs before the own-app fast path below, so the fast
+    // path can never skip it. Cross-app launch is never implicit,
+    // whatever the risk.
     if let Action::OpenApp { package } = &cmd.action {
         if package == OWN_PACKAGE || cmd.user_confirmed {
             return Decision::Allow;
@@ -620,6 +640,45 @@ mod tests {
             Ok(Outcome::Executed("done".to_string()))
         );
         assert_eq!(exec2.calls, 1);
+    }
+
+    #[test]
+    fn caller_claimed_is_own_app_true_cannot_bypass_open_app_gate() {
+        // Contract regression: Command/Target carry no
+        // caller-supplied is_own_app boolean; the closest a caller
+        // can get to claiming "own app" is target.package ==
+        // OWN_PACKAGE, i.e. target.is_own_app() == true. That claim
+        // must not authorize launching another app unconfirmed.
+        // (a) is_own_app() == true + OpenApp{other} + unconfirmed
+        //     => NeedsConfirmation, executor never called.
+        let target = Target::own_app();
+        assert!(target.is_own_app());
+        let mut claimed = cmd(target, Risk::Normal, false);
+        claimed.action = Action::OpenApp {
+            package: "com.example.other".to_string(),
+        };
+        assert_eq!(decide(&claimed, false), Decision::NeedsConfirmation);
+        let mut engine = HandEngine::new();
+        let mut exec = MockExecutor { calls: 0, fail: false };
+        assert_eq!(
+            engine.submit(1000, &claimed, &mut exec),
+            Ok(Outcome::NeedsConfirmation)
+        );
+        assert_eq!(exec.calls, 0);
+        // (b) OpenApp{OWN_PACKAGE} unconfirmed => Allow.
+        let mut own = cmd(Target::own_app(), Risk::Normal, false);
+        assert!(own.target.is_own_app());
+        own.action = Action::OpenApp {
+            package: OWN_PACKAGE.to_string(),
+        };
+        assert_eq!(decide(&own, false), Decision::Allow);
+        // (c) OpenApp{other} with explicit confirmation => Allow.
+        let mut confirmed = cmd(Target::own_app(), Risk::Normal, true);
+        assert!(confirmed.target.is_own_app());
+        confirmed.action = Action::OpenApp {
+            package: "com.example.other".to_string(),
+        };
+        assert_eq!(decide(&confirmed, false), Decision::Allow);
     }
 
     #[test]
