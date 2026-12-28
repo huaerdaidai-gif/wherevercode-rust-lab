@@ -1075,6 +1075,13 @@ impl TaskService {
             .insert(key, (task_id.to_string(), caller_id.to_string()));
     }
 
+    /// Drop every idempotency record for a task (all epochs, all
+    /// attempts). Used on reassign so a previous assignee's attempt_id
+    /// can never replay a recorded success afterwards.
+    fn action_clear_task(&mut self, task_id: &str) {
+        self.action_index.retain(|key, _| key.task_id() != task_id);
+    }
+
     fn make_record(&self, p: NewRecord<'_>) -> TaskRecord {
         TaskRecord {
             task_id: p.task_id,
@@ -1303,16 +1310,36 @@ impl TaskService {
         }
         self.expire_leases(now);
 
-        // Action idempotency (epoch-scoped) before state checks: a replay
-        // of an already-applied claim is a no-op success.
+        // Action idempotency (epoch-scoped), authorization first: a
+        // replay hit is only honoured after re-checking that the task
+        // still exists, is not deleted, the caller is still its
+        // assignee or holder, and the state is still "claimed by the
+        // caller" or "queued for the caller". Otherwise the replay
+        // fails (404 invisible / 409 wrong state) and never returns a
+        // recorded success — e.g. after a reassign the original
+        // caller's old attempt_id is dead.
         let epoch = self.tasks.get(task_id).map(|t| t.epoch).unwrap_or(1);
         let action_key = match attempt_id {
             Some(a) => Some(ActionKey::new(task_id, epoch, "claim_task", a)?),
             None => None,
         };
         if let Some(key) = &action_key {
-            if let Some(existing) = self.action_replay(key, caller_id)? {
-                return Ok(existing);
+            if self.action_index.contains_key(key) {
+                let task = self.tasks.get(task_id).ok_or_else(TaskError::not_found)?;
+                let visible = task.assignee_id == caller_id
+                    || task.claimed_by_id.as_deref() == Some(caller_id);
+                if !visible || task.is_deleted() {
+                    return Err(TaskError::not_found());
+                }
+                let replayable = (task.state == State::Claimed
+                    && task.claimed_by_id.as_deref() == Some(caller_id))
+                    || (task.state == State::Queued && task.assignee_id == caller_id);
+                if !replayable {
+                    return Err(TaskError::state(task.state));
+                }
+                if let Some(existing) = self.action_replay(key, caller_id)? {
+                    return Ok(existing);
+                }
             }
         }
 
@@ -1735,9 +1762,14 @@ impl TaskService {
                 "页码须满足 1 ≤ page ≤ total_pages ≤ 200",
             ));
         }
-        let (kind, parent_id, declared_total) = {
+        let (kind, parent_id, declared_total, received_pages) = {
             let task = self.holder_task(task_id, caller_id)?;
-            (task.kind, task.parent_id.clone(), task.delivery_total_pages)
+            (
+                task.kind,
+                task.parent_id.clone(),
+                task.delivery_total_pages,
+                task.delivery_pages,
+            )
         };
         if kind != Kind::Pack {
             return Err(TaskError::coded(
@@ -1747,6 +1779,17 @@ impl TaskService {
         }
         if declared_total != 0 && declared_total != total_pages {
             return Err(TaskError::platform("total_pages 中途不许变化"));
+        }
+        // Strictly increasing pages: page must be exactly the next one
+        // (received + 1, starting at 1). Out-of-order, skipped and
+        // duplicate pages are rejected with 409 and change nothing —
+        // no page count, no byte accumulation, no state change. After
+        // completion the holder guard above rejects a repeated final
+        // page, so completion can never run twice.
+        if page != received_pages + 1 {
+            return Err(TaskError::platform(
+                "交付页须严格递增到达：乱序/跳页/重复页一律拒绝",
+            ));
         }
         let current_bytes = self
             .tasks
@@ -1844,7 +1887,9 @@ impl TaskService {
     // -- owner operations -----------------------------------------------------
 
     /// `update_task`: content edit (state unchanged) or reassign (back to
-    /// queued, claimer/lease cleared, reserved for the new assignee).
+    /// queued, claimer/lease cleared, reserved for the new assignee,
+    /// epoch incremented and the task's action idempotency records
+    /// cleared).
     /// `expected_version` is mandatory; channel_id is immutable.
     pub fn update_task(
         &mut self,
@@ -1902,8 +1947,16 @@ impl TaskService {
             task.clear_lease();
             task.reserved_for_id = Some(a.to_string());
             task.reserved_until = now + LEASE_SECONDS;
+            // Reassign starts a fresh idempotency namespace: bump the
+            // epoch and drop every recorded action for this task so
+            // the previous assignee's attempt_ids cannot replay.
+            // Content-only edits keep epoch and index untouched.
+            task.epoch += 1;
         }
         task.bump(now);
+        if reassign {
+            self.action_clear_task(task_id);
+        }
         self.push_event(
             task_id,
             if reassign { "reassigned" } else { "updated" },
