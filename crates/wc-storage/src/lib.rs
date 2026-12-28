@@ -244,6 +244,7 @@ impl Store for FileStore {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
         }
+        // 与 MemoryStore 一致排序返回，不依赖 read_dir 遍历顺序。
         keys.sort();
         Ok(keys)
     }
