@@ -1,0 +1,8 @@
+[package]
+name = "wc-audit"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Append-only audit log hash chain: pure types and verification, no IO, zero dependencies"
+
+[dependencies]
