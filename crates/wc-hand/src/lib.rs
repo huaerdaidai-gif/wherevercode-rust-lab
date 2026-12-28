@@ -682,6 +682,44 @@ mod tests {
     }
 
     #[test]
+    fn open_own_app_from_foreign_target_dangerous_unconfirmed_allows() {
+        // Regression (round4 rework): OpenApp is decided solely by
+        // action.package. A foreign target.package must not push
+        // launching our own package into the Dangerous risk gate:
+        // target=other + action.package=OWN_PACKAGE +
+        // Risk::Dangerous + unconfirmed => Allow, and the engine
+        // executes it exactly once.
+        let mut c = cmd(other_app(), Risk::Dangerous, false);
+        assert!(!c.target.is_own_app());
+        c.action = Action::OpenApp {
+            package: OWN_PACKAGE.to_string(),
+        };
+        assert_eq!(decide(&c, false), Decision::Allow);
+        let mut engine = HandEngine::new();
+        let mut exec = MockExecutor { calls: 0, fail: false };
+        assert_eq!(
+            engine.submit(1000, &c, &mut exec),
+            Ok(Outcome::Executed("done".to_string()))
+        );
+        assert_eq!(exec.calls, 1);
+        // Reverse mismatch stays gated even at Dangerous risk:
+        // target=own + action.package=other + unconfirmed =>
+        // NeedsConfirmation and the executor is never called.
+        let mut reverse = cmd(Target::own_app(), Risk::Dangerous, false);
+        reverse.action = Action::OpenApp {
+            package: "com.example.other".to_string(),
+        };
+        assert_eq!(decide(&reverse, false), Decision::NeedsConfirmation);
+        let mut engine2 = HandEngine::new();
+        let mut exec2 = MockExecutor { calls: 0, fail: false };
+        assert_eq!(
+            engine2.submit(1001, &reverse, &mut exec2),
+            Ok(Outcome::NeedsConfirmation)
+        );
+        assert_eq!(exec2.calls, 0);
+    }
+
+    #[test]
     fn tail_deletion_detected_by_anchor() {
         let mut engine = HandEngine::new();
         engine.emergency_stop(1000, "feng").expect("stop");
