@@ -33,6 +33,8 @@ pub enum SignalError {
     DuplicateTarget,
     /// A timestamp was zero (unset) where a real instant is required.
     ZeroTimestamp(&'static str),
+    /// A wake was requested for a seat the mention does not name.
+    NotMentionTarget,
 }
 
 impl fmt::Display for SignalError {
@@ -51,6 +53,9 @@ impl fmt::Display for SignalError {
             }
             SignalError::DuplicateTarget => write!(f, "mention repeats a target seat"),
             SignalError::ZeroTimestamp(field) => write!(f, "{field} must not be zero"),
+            SignalError::NotMentionTarget => {
+                write!(f, "seat is not a target of this mention")
+            }
         }
     }
 }
@@ -281,11 +286,18 @@ impl WakeEvent {
     }
 
     /// Build a wake directly from a mention naming this seat.
+    ///
+    /// Rejected with [`SignalError::NotMentionTarget`] when `seat_id` is
+    /// not in the mention's target list, so a mention can never wake a
+    /// seat it did not name.
     pub fn from_mention(
         mention: &MentionSignal,
         seat_id: &str,
         issued_at_ms: u64,
     ) -> Result<Self, SignalError> {
+        if !mention.mentions(seat_id) {
+            return Err(SignalError::NotMentionTarget);
+        }
         Self::new(
             seat_id.to_owned(),
             WakeReason::Mention,
@@ -419,6 +431,36 @@ mod tests {
         assert_eq!(wake.dedup_key().channel_id(), "chan-1");
         assert_eq!(wake.dedup_key().message_id(), "msg-1");
         assert_eq!(wake.dedup_key().seat_id(), "muse2");
+    }
+
+    #[test]
+    fn wake_from_mention_accepts_every_named_target() {
+        let m = mention();
+        for seat in ["muse2", "muse3"] {
+            let wake = WakeEvent::from_mention(&m, seat, 1_700_000_000_100).unwrap();
+            assert_eq!(wake.seat_id(), seat);
+            assert_eq!(wake.dedup_key().seat_id(), seat);
+        }
+    }
+
+    #[test]
+    fn wake_from_mention_rejects_seat_not_named() {
+        let m = mention();
+        // A seat the mention never named must not be woken by it.
+        assert_eq!(
+            WakeEvent::from_mention(&m, "muse4", 1_700_000_000_100),
+            Err(SignalError::NotMentionTarget)
+        );
+        // The sender is not implicitly a target either.
+        assert_eq!(
+            WakeEvent::from_mention(&m, "muse", 1_700_000_000_100),
+            Err(SignalError::NotMentionTarget)
+        );
+        // Empty seat id is not a target, not a panic.
+        assert_eq!(
+            WakeEvent::from_mention(&m, "", 1_700_000_000_100),
+            Err(SignalError::NotMentionTarget)
+        );
     }
 
     #[test]
