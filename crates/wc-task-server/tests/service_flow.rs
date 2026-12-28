@@ -377,3 +377,28 @@ fn delivery_pages_must_arrive_in_strict_order() {
         .unwrap_err();
     assert_eq!((err.status(), err.code()), (404, "task_not_found"));
 }
+
+#[test]
+fn claim_replay_after_lease_expiry_reclaims_and_restores_lease() {
+    let mut s = svc();
+    let id = start_with_reviewer(&mut s, 100);
+    s.claim_task(&id, "dev1", Some("a1"), 200).unwrap();
+    assert_eq!(s.get(&id).unwrap().state(), State::Claimed);
+
+    // Lease expires: task falls back to queued, claimer cleared.
+    let after = 200 + LEASE_SECONDS + 1;
+    s.expire_leases(after);
+    let t = s.get(&id).unwrap();
+    assert_eq!(t.state(), State::Queued);
+    assert_eq!(t.claimed_by_id(), None);
+    let version_before = t.version();
+
+    // Same caller + same attempt_id must re-claim (not replay a stale
+    // success): state claimed, holder restored, fresh lease, version bumped.
+    assert_eq!(s.claim_task(&id, "dev1", Some("a1"), after + 10).unwrap(), id);
+    let t = s.get(&id).unwrap();
+    assert_eq!(t.state(), State::Claimed);
+    assert_eq!(t.claimed_by_id(), Some("dev1"));
+    assert_eq!(t.lease_until(), after + 10 + LEASE_SECONDS);
+    assert!(t.version() > version_before);
+}
