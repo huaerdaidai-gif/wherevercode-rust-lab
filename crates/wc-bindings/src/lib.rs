@@ -155,18 +155,22 @@ pub struct CoreHandle {
     lifecycle: Mutex<Lifecycle>,
 }
 
-fn allocate_id() -> Result<u64, BindingError> {
+fn allocate_id_from(next_id: &AtomicU64) -> Result<u64, BindingError> {
     loop {
-        let current = NEXT_HANDLE_ID.load(Ordering::Acquire);
+        let current = next_id.load(Ordering::Acquire);
         if current == 0 {
             return Err(BindingError::HandleIdExhausted);
         }
         let next = if current == u64::MAX { 0 } else { current + 1 };
-        match NEXT_HANDLE_ID.compare_exchange(current, next, Ordering::AcqRel, Ordering::Acquire) {
+        match next_id.compare_exchange(current, next, Ordering::AcqRel, Ordering::Acquire) {
             Ok(_) => return Ok(current),
             Err(_) => continue,
         }
     }
+}
+
+fn allocate_id() -> Result<u64, BindingError> {
+    allocate_id_from(&NEXT_HANDLE_ID)
 }
 
 fn lock_lifecycle(
@@ -353,14 +357,13 @@ mod tests {
 
     #[test]
     fn id_allocator_enters_permanent_exhaustion_without_reuse() {
-        let saved = NEXT_HANDLE_ID.swap(u64::MAX, Ordering::AcqRel);
-        let last = CoreHandle::new().expect("maximum id is still allocatable");
-        assert_eq!(last.handle_id(), Ok(u64::MAX));
+        let test_counter = AtomicU64::new(u64::MAX);
+        let last = allocate_id_from(&test_counter).expect("maximum id is still allocatable");
+        assert_eq!(last, u64::MAX);
         assert!(matches!(
-            CoreHandle::new(),
+            allocate_id_from(&test_counter),
             Err(BindingError::HandleIdExhausted)
         ));
-        assert_eq!(NEXT_HANDLE_ID.load(Ordering::Acquire), 0);
-        NEXT_HANDLE_ID.store(saved, Ordering::Release);
+        assert_eq!(test_counter.load(Ordering::Acquire), 0);
     }
 }
