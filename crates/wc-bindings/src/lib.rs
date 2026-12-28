@@ -1,20 +1,23 @@
-//! Thin, dependency-free FFI boundary for the Android and iOS shells.
+//! UniFFI FFI boundary for the Android and iOS shells.
 //!
-//! The public surface deliberately uses primitives, owned strings, and small
-//! enums so it can be exposed through UniFFI without leaking Rust internals.
-//! The handle is an explicit lifecycle boundary: callers must not use it after
-//! [`CoreHandle::close`] succeeds.
+//! The public surface uses primitives, owned strings, and small enums so it
+//! can be generated directly into Kotlin and Swift bindings. Handle methods
+//! serialize lifecycle validation and use through one mutex-protected state.
 //!
 //! SPDX-License-Identifier: Apache-2.0
 
 use std::fmt;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 
+uniffi::setup_scaffolding!();
+
+/// The next unallocated handle ID. Zero is a permanent exhausted sentinel.
 static NEXT_HANDLE_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Task state values shared by both mobile shells.
 #[repr(i32)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum TaskState {
     Pending = 0,
     Running = 1,
@@ -52,7 +55,7 @@ impl TaskState {
 /// Numeric values are part of the cross-language contract; append new values
 /// rather than renumbering existing ones.
 #[repr(i32)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum BindingErrorCode {
     Ok = 0,
     InvalidArgument = 1,
@@ -60,6 +63,7 @@ pub enum BindingErrorCode {
     InvalidHandle = 3,
     HandleClosed = 4,
     AlreadyClosed = 5,
+    HandleIdExhausted = 6,
 }
 
 impl BindingErrorCode {
@@ -72,6 +76,7 @@ impl BindingErrorCode {
             3 => Ok(Self::InvalidHandle),
             4 => Ok(Self::HandleClosed),
             5 => Ok(Self::AlreadyClosed),
+            6 => Ok(Self::HandleIdExhausted),
             _ => Err(BindingError::InvalidArgument),
         }
     }
@@ -81,14 +86,15 @@ impl BindingErrorCode {
     }
 }
 
-/// Structured error enum suitable for a UniFFI `error` declaration.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Structured error enum exported as a UniFFI error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Error)]
 pub enum BindingError {
     InvalidArgument,
     InvalidTaskState,
     InvalidHandle,
     HandleClosed,
     AlreadyClosed,
+    HandleIdExhausted,
 }
 
 impl BindingError {
@@ -100,6 +106,7 @@ impl BindingError {
             Self::InvalidHandle => BindingErrorCode::InvalidHandle,
             Self::HandleClosed => BindingErrorCode::HandleClosed,
             Self::AlreadyClosed => BindingErrorCode::AlreadyClosed,
+            Self::HandleIdExhausted => BindingErrorCode::HandleIdExhausted,
         }
     }
 
@@ -116,6 +123,7 @@ impl fmt::Display for BindingError {
             Self::InvalidHandle => "invalid handle",
             Self::HandleClosed => "handle is closed",
             Self::AlreadyClosed => "handle was already closed",
+            Self::HandleIdExhausted => "handle id space exhausted",
         };
         f.write_str(message)
     }
@@ -125,77 +133,109 @@ impl std::error::Error for BindingError {}
 
 /// State of a [`CoreHandle`] at the FFI boundary.
 #[repr(i32)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum HandleState {
     Active = 0,
     Closed = 1,
 }
 
-/// Opaque lifecycle-checked handle intended to be exposed as a UniFFI object.
-///
-/// `handle_id` is non-zero and stable for the lifetime of this object. The
-/// atomic closed bit makes explicit shutdown safe when the two shell runtimes
-/// race a final callback with teardown.
 #[derive(Debug)]
-pub struct CoreHandle {
+struct Lifecycle {
     handle_id: u64,
-    closed: AtomicBool,
+    closed: bool,
 }
 
-impl Default for CoreHandle {
-    fn default() -> Self {
-        Self::new()
+/// Opaque lifecycle-checked handle exposed as a UniFFI object.
+///
+/// All state observations and transitions use the same mutex. Therefore a
+/// successful operation cannot validate an active handle and then race with
+/// `close()` before it performs its operation.
+#[derive(Debug, uniffi::Object)]
+pub struct CoreHandle {
+    lifecycle: Mutex<Lifecycle>,
+}
+
+fn allocate_id() -> Result<u64, BindingError> {
+    loop {
+        let current = NEXT_HANDLE_ID.load(Ordering::Acquire);
+        if current == 0 {
+            return Err(BindingError::HandleIdExhausted);
+        }
+        let next = if current == u64::MAX { 0 } else { current + 1 };
+        match NEXT_HANDLE_ID.compare_exchange(current, next, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return Ok(current),
+            Err(_) => continue,
+        }
     }
 }
 
+fn lock_lifecycle(
+    handle: &CoreHandle,
+) -> Result<std::sync::MutexGuard<'_, Lifecycle>, BindingError> {
+    handle
+        .lifecycle
+        .lock()
+        .map_err(|_| BindingError::InvalidHandle)
+}
+
+fn with_active<T>(handle: &CoreHandle, operation: impl FnOnce() -> T) -> Result<T, BindingError> {
+    let lifecycle = lock_lifecycle(handle)?;
+    if lifecycle.handle_id == 0 {
+        return Err(BindingError::InvalidHandle);
+    }
+    if lifecycle.closed {
+        return Err(BindingError::HandleClosed);
+    }
+    Ok(operation())
+}
+
+#[uniffi::export]
 impl CoreHandle {
-    /// Construct a new active handle.
-    pub fn new() -> Self {
-        let handle_id = NEXT_HANDLE_ID
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| {
-                Some(id.checked_add(1).unwrap_or(1))
-            })
-            .unwrap_or(1);
-        Self {
-            handle_id: if handle_id == 0 { 1 } else { handle_id },
-            closed: AtomicBool::new(false),
-        }
+    /// Construct an active handle. ID exhaustion is returned to the FFI caller
+    /// instead of panicking or wrapping to an already-issued ID.
+    #[uniffi::constructor]
+    pub fn new() -> Result<Self, BindingError> {
+        allocate_id().map(|handle_id| Self {
+            lifecycle: Mutex::new(Lifecycle {
+                handle_id,
+                closed: false,
+            }),
+        })
     }
 
     /// Return the non-zero opaque identifier used by shell-side diagnostics.
-    pub fn handle_id(&self) -> u64 {
-        self.handle_id
+    pub fn handle_id(&self) -> Result<u64, BindingError> {
+        let lifecycle = lock_lifecycle(self)?;
+        if lifecycle.handle_id == 0 {
+            return Err(BindingError::InvalidHandle);
+        }
+        Ok(lifecycle.handle_id)
     }
 
-    pub fn state(&self) -> HandleState {
-        if self.closed.load(Ordering::Acquire) {
+    pub fn state(&self) -> Result<HandleState, BindingError> {
+        let lifecycle = lock_lifecycle(self)?;
+        Ok(if lifecycle.closed {
             HandleState::Closed
         } else {
             HandleState::Active
-        }
+        })
     }
 
-    pub fn is_closed(&self) -> bool {
-        self.state() == HandleState::Closed
+    pub fn is_closed(&self) -> Result<bool, BindingError> {
+        Ok(self.state()? == HandleState::Closed)
     }
 
     /// Explicitly invalidate the handle. A second close is reported rather
     /// than silently accepted, making double-dispose bugs visible to callers.
     pub fn close(&self) -> Result<(), BindingError> {
-        self.closed
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .map(|_| ())
-            .map_err(|_| BindingError::AlreadyClosed)
-    }
-
-    /// Validate that the object is usable before dispatching an FFI call.
-    pub fn validate(&self) -> Result<(), BindingError> {
-        if self.handle_id == 0 {
+        let mut lifecycle = lock_lifecycle(self)?;
+        if lifecycle.handle_id == 0 {
             return Err(BindingError::InvalidHandle);
         }
-        if self.closed.load(Ordering::Acquire) {
-            return Err(BindingError::HandleClosed);
+        if lifecycle.closed {
+            return Err(BindingError::AlreadyClosed);
         }
+        lifecycle.closed = true;
         Ok(())
     }
 
@@ -206,20 +246,32 @@ impl CoreHandle {
 
     /// Lifecycle-checked health check for FFI callers.
     pub fn checked_health_check(&self) -> Result<String, BindingError> {
-        self.validate()?;
-        Ok(self.health_check())
-    }
-
-    /// Backwards-compatible string-error API retained for the initial shell.
-    pub fn echo_task_state(&self, state: i32) -> Result<i32, String> {
-        self.echo_task_state_checked(state)
-            .map_err(|error| error.to_string())
+        with_active(self, || self.health_check())
     }
 
     /// Lifecycle-checked state echo with structured error mapping.
     pub fn echo_task_state_checked(&self, state: i32) -> Result<i32, BindingError> {
-        self.validate()?;
-        TaskState::try_from_i32(state).map(TaskState::to_i32)
+        with_active(self, || {
+            TaskState::try_from_i32(state).map(TaskState::to_i32)
+        })?
+    }
+}
+
+impl CoreHandle {
+    pub fn validate(&self) -> Result<(), BindingError> {
+        let lifecycle = lock_lifecycle(self)?;
+        if lifecycle.handle_id == 0 {
+            return Err(BindingError::InvalidHandle);
+        }
+        if lifecycle.closed {
+            return Err(BindingError::HandleClosed);
+        }
+        Ok(())
+    }
+
+    pub fn echo_task_state(&self, state: i32) -> Result<i32, String> {
+        self.echo_task_state_checked(state)
+            .map_err(|error| error.to_string())
     }
 }
 
@@ -248,18 +300,18 @@ mod tests {
 
     #[test]
     fn new_handle_is_active_and_non_zero() {
-        let handle = CoreHandle::new();
-        assert_ne!(handle.handle_id(), 0);
-        assert_eq!(handle.state(), HandleState::Active);
-        assert!(!handle.is_closed());
+        let handle = CoreHandle::new().expect("id available");
+        assert_ne!(handle.handle_id().expect("valid handle"), 0);
+        assert_eq!(handle.state(), Ok(HandleState::Active));
+        assert_eq!(handle.is_closed(), Ok(false));
         assert!(handle.validate().is_ok());
     }
 
     #[test]
     fn close_is_one_way_and_rejects_reuse() {
-        let handle = CoreHandle::new();
+        let handle = CoreHandle::new().expect("id available");
         assert_eq!(handle.close(), Ok(()));
-        assert_eq!(handle.state(), HandleState::Closed);
+        assert_eq!(handle.state(), Ok(HandleState::Closed));
         assert_eq!(handle.close(), Err(BindingError::AlreadyClosed));
         assert_eq!(handle.validate(), Err(BindingError::HandleClosed));
         assert_eq!(
@@ -274,7 +326,7 @@ mod tests {
 
     #[test]
     fn valid_checked_call_preserves_wire_value() {
-        let handle = CoreHandle::new();
+        let handle = CoreHandle::new().expect("id available");
         assert_eq!(handle.echo_task_state_checked(3), Ok(3));
         assert_eq!(handle.echo_task_state(4), Ok(4));
     }
@@ -285,6 +337,7 @@ mod tests {
             .expect_err("invalid discriminant")
             .contains("invalid task state"));
         assert!(CoreHandle::new()
+            .expect("id available")
             .echo_task_state(99)
             .expect_err("invalid discriminant")
             .contains("invalid task state"));
@@ -292,9 +345,22 @@ mod tests {
 
     #[test]
     fn health_check_contains_name_and_version() {
-        let handle = CoreHandle::new();
+        let handle = CoreHandle::new().expect("id available");
         let msg = handle.health_check();
         assert!(msg.contains("wc-bindings"));
         assert!(msg.contains(env!("CARGO_PKG_VERSION")));
+    }
+
+    #[test]
+    fn id_allocator_enters_permanent_exhaustion_without_reuse() {
+        let saved = NEXT_HANDLE_ID.swap(u64::MAX, Ordering::AcqRel);
+        let last = CoreHandle::new().expect("maximum id is still allocatable");
+        assert_eq!(last.handle_id(), Ok(u64::MAX));
+        assert!(matches!(
+            CoreHandle::new(),
+            Err(BindingError::HandleIdExhausted)
+        ));
+        assert_eq!(NEXT_HANDLE_ID.load(Ordering::Acquire), 0);
+        NEXT_HANDLE_ID.store(saved, Ordering::Release);
     }
 }
