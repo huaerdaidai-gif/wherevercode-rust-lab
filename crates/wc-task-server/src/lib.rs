@@ -1813,19 +1813,19 @@ impl TaskService {
             task.delivery_pages = page;
             task.delivery_bytes += text.len();
             task.delivery_truncated = task.delivery_truncated || truncated;
+            if complete {
+                // Final page folds done + lease cleanup into the same
+                // single version bump (contract: one call, version +1).
+                task.state = State::Done;
+                task.clear_lease();
+            }
             task.bump(now);
         }
         if !complete {
             return Ok(());
         }
 
-        // Final page: pack task done; parent opens review or decides.
-        {
-            let task = self.task_mut(task_id)?;
-            task.state = State::Done;
-            task.clear_lease();
-            task.bump(now);
-        }
+        // Final page: parent opens review or decides.
         if let Some(parent_id) = parent_id {
             let reviewer_id = self
                 .tasks
