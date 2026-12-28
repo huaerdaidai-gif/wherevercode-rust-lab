@@ -188,17 +188,20 @@ pub fn decide(cmd: &Command, emergency_stopped: bool) -> Decision {
     if cmd.target.password_field {
         return Decision::Denied(DenyReason::PasswordField);
     }
-    // Cross-app launch is never implicit: opening any app other
-    // than our own needs explicit confirmation, whatever the risk.
-    // This gate runs BEFORE the own-app fast path and compares the
-    // package actually being launched (action.package) against
-    // OWN_PACKAGE, so a caller marking the target as our own app
-    // cannot bypass confirmation for launching another app.
+    // OpenApp is decided solely by the package actually being
+    // launched (action.package == OWN_PACKAGE), never by
+    // target.package: a caller marking the target as our own app
+    // cannot bypass confirmation for launching another app, and a
+    // foreign target does not block launching our own package.
+    // Cross-app launch is never implicit, whatever the risk.
     if let Action::OpenApp { package } = &cmd.action {
-        if package != OWN_PACKAGE && !cmd.user_confirmed {
-            return Decision::NeedsConfirmation;
+        if package == OWN_PACKAGE || cmd.user_confirmed {
+            return Decision::Allow;
         }
+        return Decision::NeedsConfirmation;
     }
+    // Non-OpenApp actions still judge the target app by
+    // target.package.
     if cmd.target.is_own_app() {
         return Decision::Allow;
     }
@@ -602,6 +605,21 @@ mod tests {
             package: OWN_PACKAGE.to_string(),
         };
         assert_eq!(decide(&own, false), Decision::Allow);
+        // Mismatched target must not decide OpenApp either way:
+        // foreign target + launching our own package is direct,
+        // unconfirmed, and reaches the executor.
+        let mut mismatched = cmd(other_app(), Risk::Normal, false);
+        mismatched.action = Action::OpenApp {
+            package: OWN_PACKAGE.to_string(),
+        };
+        assert_eq!(decide(&mismatched, false), Decision::Allow);
+        let mut engine2 = HandEngine::new();
+        let mut exec2 = MockExecutor { calls: 0, fail: false };
+        assert_eq!(
+            engine2.submit(1002, &mismatched, &mut exec2),
+            Ok(Outcome::Executed("done".to_string()))
+        );
+        assert_eq!(exec2.calls, 1);
     }
 
     #[test]
