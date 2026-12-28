@@ -6,7 +6,6 @@
 //! - [`SubscriptionGroup`]：节点集合 + 策略 + 故障转移
 //! - [`HealthState`]：节点健康状态，用于故障转移决策
 
-use std::collections::VecDeque;
 
 /// 一个订阅节点
 #[derive(Debug, Clone, PartialEq, Eq)]
