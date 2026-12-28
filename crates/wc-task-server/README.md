@@ -9,9 +9,9 @@
 
 ## 覆盖的契约操作
 
-派单侧：`start_task`（通道作用域幂等）、`update_task`（内容/改派，`expected_version` 必填）、`withdraw_task`（幂等重复成功）、`reopen_task`（epoch+1）、`decide_task`、软删除。
+派单侧：`start_task`（通道作用域幂等）、`update_task`（内容/改派，`expected_version` 必填；改派时 epoch+1 并清理该任务全部动作幂等记录）、`withdraw_task`（幂等重复成功）、`reopen_task`（epoch+1）、`decide_task`、软删除。
 
-干活侧：`claim_task`（返工预留、持有人重领续租、动作幂等）、`heartbeat`、`report_progress`、`release_task`（按 kind 分流）、`submit_result`（work 证据门 / review verdict / pack 误用守卫）、`attach_delivery_diff`（页边界与总量不可变、2MiB 上限）、`list_my_tasks`。
+干活侧：`claim_task`（返工预留、持有人重领续租、动作幂等；重放须为原调用者且当前仍为 assignee/持有人，改派后旧 attempt_id 一律失效）、`heartbeat`、`report_progress`、`release_task`（按 kind 分流）、`submit_result`（work 证据门 / review verdict / pack 误用守卫）、`attach_delivery_diff`（页边界与总量不可变、2MiB 上限；页须严格递增到达，乱序/跳页/重复页一律拒绝且不计数）、`list_my_tasks`。
 
 系统清扫：过期租约回队、过期预留清理、pack 超时跳过（父任务直接开审或转待决定）。
 
