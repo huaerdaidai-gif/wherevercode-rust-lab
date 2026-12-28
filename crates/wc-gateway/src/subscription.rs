@@ -141,11 +141,17 @@ impl SubscriptionGroup {
         Some(idx)
     }
 
-    /// 故障转移：排除最近一次选中的节点，再选一个
+    /// 故障转移：排除最近一次选中的节点，再按策略选一个。
+    ///
+    /// 健康熔断是硬排除：unhealthy 节点不得被自动重选，包括
+    /// “只剩 last_selected 且它已 unhealthy”时也返回 None，
+    /// 不做无条件回退。选择策略与 select() 一致：
+    /// Ordered 取第一个，LowestLatency 取延迟最低，
+    /// RoundRobin 从游标位置起轮转。
     pub fn failover(&mut self) -> Option<usize> {
         let exclude = self.last_selected;
         let n = self.nodes.len();
-        let mut available: Vec<usize> = (0..n)
+        let available: Vec<usize> = (0..n)
             .filter(|&i| {
                 Some(i) != exclude
                     && self.nodes[i].is_available(self.max_latency_ms)
@@ -153,22 +159,19 @@ impl SubscriptionGroup {
             })
             .collect();
         if available.is_empty() {
-            // 全军覆没时允许回退到排除节点本身（若它仅是延迟不佳）
-            available = exclude
-                .filter(|&i| self.nodes.get(i).map(|x| x.is_available(self.max_latency_ms)).unwrap_or(false))
-                .into_iter()
-                .collect();
-        }
-        if available.is_empty() {
             return None;
         }
         let idx = match self.strategy {
+            SelectorStrategy::Ordered => available[0],
             SelectorStrategy::LowestLatency => available
                 .iter()
                 .copied()
                 .min_by_key(|&i| self.nodes[i].latency_ms.unwrap_or(u32::MAX))
                 .unwrap(),
-            _ => available[0],
+            SelectorStrategy::RoundRobin => {
+                let pos = available.iter().position(|&i| i >= self.rr_cursor).unwrap_or(0);
+                available[pos]
+            }
         };
         self.rr_cursor = (idx + 1) % n;
         self.last_selected = Some(idx);
@@ -204,6 +207,11 @@ pub fn validate_group(group: &SubscriptionGroup) -> Result<(), crate::validation
     }
     if group.nodes.is_empty() {
         return Err(ValidationError::EmptyNodeList {
+            group: group.name.clone(),
+        });
+    }
+    if group.max_latency_ms == 0 {
+        return Err(ValidationError::ZeroMaxLatency {
             group: group.name.clone(),
         });
     }
@@ -331,5 +339,73 @@ mod tests {
         assert!(validate_group(&g).is_err());
         g.nodes.push(SubNode::new("  ", None));
         assert!(validate_group(&g).is_err());
+    }
+
+    #[test]
+    fn validate_group_rejects_zero_max_latency() {
+        let g = SubscriptionGroup::new("g", nodes(), SelectorStrategy::Ordered, 0);
+        assert_eq!(
+            validate_group(&g),
+            Err(crate::validation::ValidationError::ZeroMaxLatency {
+                group: "g".to_string()
+            })
+        );
+    }
+
+    #[test]
+    fn failover_never_reselects_unhealthy() {
+        // 全部节点 unhealthy：返回 None，不回退重选熔断节点
+        let mut g = SubscriptionGroup::new("g", nodes(), SelectorStrategy::Ordered, 500);
+        let idx = g.select().unwrap();
+        for i in 0..g.nodes.len() {
+            for _ in 0..3 {
+                g.mark_failure(i);
+            }
+        }
+        assert!(!g.health[idx].is_healthy());
+        assert_eq!(g.failover(), None);
+    }
+
+    #[test]
+    fn failover_none_when_only_last_selected_unhealthy_remains() {
+        // 仅剩 last_selected（其余延迟超阈值不可用）且它已 unhealthy：
+        // 旧回退分支会重选它，现必须返回 None
+        let mut g = SubscriptionGroup::new(
+            "g",
+            vec![
+                SubNode::new("only", Some(10)),
+                SubNode::new("slow", Some(999)),
+            ],
+            SelectorStrategy::Ordered,
+            100,
+        );
+        let idx = g.select().unwrap();
+        assert_eq!(idx, 0);
+        for _ in 0..3 {
+            g.mark_failure(idx);
+        }
+        assert_eq!(g.failover(), None);
+    }
+
+    #[test]
+    fn round_robin_failover_follows_cursor() {
+        let mut g = SubscriptionGroup::new("g", nodes(), SelectorStrategy::RoundRobin, 500);
+        assert_eq!(g.select(), Some(0));
+        // 游标在 1，failover 应顺游标取 1，而不是 available[0] 之外的固定值；
+        // 连续 failover 依次轮转 1 -> 2 -> 0
+        assert_eq!(g.failover(), Some(1));
+        assert_eq!(g.failover(), Some(2));
+        assert_eq!(g.failover(), Some(0));
+    }
+
+    #[test]
+    fn round_robin_failover_skips_unhealthy_from_cursor() {
+        let mut g = SubscriptionGroup::new("g", nodes(), SelectorStrategy::RoundRobin, 500);
+        assert_eq!(g.select(), Some(0));
+        for _ in 0..3 {
+            g.mark_failure(1);
+        }
+        // 游标指向 1，但 1 已熔断，顺游标跳到 2
+        assert_eq!(g.failover(), Some(2));
     }
 }

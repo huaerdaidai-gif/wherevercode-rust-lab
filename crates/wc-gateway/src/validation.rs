@@ -70,11 +70,12 @@ pub fn validate_rule(rule: &Rule) -> Result<(), ValidationError> {
     Ok(())
 }
 
-/// 校验用户规则列表：逐条合法且后缀不重复
+/// 校验用户规则列表：逐条合法、来源为 User、规范化后缀不重复
 pub fn validate_rules(rules: &[Rule]) -> Result<(), ValidationError> {
     let mut seen = std::collections::HashSet::new();
     for r in rules {
         validate_rule(r)?;
+        validate_rule_source(r)?;
         let key = r.suffix.trim_start_matches('.').to_lowercase();
         if !seen.insert(key) {
             // 重复后缀：后写覆盖先写是语义允许的，但校验层视为可疑配置
@@ -156,5 +157,31 @@ mod tests {
         let r = Rule::new("a.com", RuleAction::Direct, RuleSource::Builtin);
         assert!(validate_rule_source(&r).is_err());
         assert!(validate_rule_source(&rule("a.com")).is_ok());
+    }
+
+    #[test]
+    fn validate_rules_rejects_builtin_source() {
+        // 列表校验必须落实来源校验，Builtin 不得混入用户规则
+        let rules = vec![
+            rule("a.com"),
+            Rule::new("b.com", RuleAction::Direct, RuleSource::Builtin),
+        ];
+        assert!(validate_rules(&rules).is_err());
+        let only_builtin = vec![Rule::new("b.com", RuleAction::Direct, RuleSource::Builtin)];
+        assert!(validate_rules(&only_builtin).is_err());
+    }
+
+    #[test]
+    fn rules_reject_leading_dot_duplicate_literal() {
+        // 结构体字面量带前导点时，规范化后仍与无点形式判重
+        let rules = vec![
+            rule("a.com"),
+            Rule {
+                suffix: ".A.com".to_string(),
+                action: RuleAction::Direct,
+                source: RuleSource::User,
+            },
+        ];
+        assert!(validate_rules(&rules).is_err());
     }
 }

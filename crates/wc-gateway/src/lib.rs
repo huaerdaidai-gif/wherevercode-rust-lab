@@ -80,9 +80,20 @@ impl Default for GatewayConfig {
     }
 }
 
+/// 规范化规则后缀：去掉前导点并小写。
+/// 校验层接受 ".google.com" 形式，故匹配、去重、展示都必须先规范化，
+/// 否则带前导点的后缀永远匹配不上 host。
+pub(crate) fn normalize_suffix(suffix: &str) -> String {
+    suffix.trim().trim_start_matches('.').to_lowercase()
+}
+
 /// 按后缀边界匹配域名：host == suffix 或 host 以 "." + suffix 结尾
 pub(crate) fn suffix_matches(host: &str, suffix: &str) -> bool {
     let host = host.to_lowercase();
+    let suffix = normalize_suffix(suffix);
+    if suffix.is_empty() {
+        return false;
+    }
     if host == suffix {
         return true;
     }
@@ -98,7 +109,7 @@ pub fn decide(host: &str, config: &GatewayConfig, user_rules: &[Rule]) -> Decisi
         if suffix_matches(&host_l, &rule.suffix) {
             return Decision {
                 action: rule.action.clone(),
-                matched_rule: Some(format!("user rule: {}", rule.suffix)),
+                matched_rule: Some(format!("user rule: {}", normalize_suffix(&rule.suffix))),
             };
         }
     }
@@ -150,7 +161,10 @@ impl UserRuleTable {
         }
     }
 
-    pub fn add(&mut self, rule: Rule) {
+    pub fn add(&mut self, mut rule: Rule) {
+        // 结构体字面量构造的规则可能带前导点/大写，入表前统一规范化，
+        // 使 ".a.com" 与 "a.com" 视为同一后缀去重。
+        rule.suffix = normalize_suffix(&rule.suffix);
         self.map.insert(rule.suffix.clone(), rule);
     }
 
@@ -243,10 +257,58 @@ mod tests {
 
     #[test]
     fn ad_block_disabled_skips_reject() {
+        // 新预期：ad_block_disabled 时 ad.google.com 不再 Reject，
+        // 落到下一优先级——内置国外域名 google.com，走 Node。
         let c = GatewayConfig { ad_block_enabled: false, ..GatewayConfig::default() };
-        let d = decide("ads.doubleclick.net", &c, &[]);
+        let d = decide("ad.google.com", &c, &[]);
         assert_eq!(d.action, RuleAction::Node);
         assert_eq!(d.matched_rule.as_deref(), Some("builtin foreign -> node"));
+    }
+
+    #[test]
+    fn reject_action_works_for_user_rule() {
+        let users = vec![Rule::new("example.com", RuleAction::Reject, RuleSource::User)];
+        let d = decide("www.example.com", &cfg(), &users);
+        assert_eq!(d.action, RuleAction::Reject);
+        assert_eq!(d.matched_rule.as_deref(), Some("user rule: example.com"));
+    }
+
+    #[test]
+    fn cn_suffix_direct() {
+        let d = decide("www.example.cn", &cfg(), &[]);
+        assert_eq!(d.action, RuleAction::Direct);
+        assert_eq!(d.matched_rule.as_deref(), Some("builtin cn -> direct"));
+        let d = decide("example.cn", &cfg(), &[]);
+        assert_eq!(d.action, RuleAction::Direct);
+        assert_eq!(d.matched_rule.as_deref(), Some("builtin cn -> direct"));
+    }
+
+    #[test]
+    fn cn_direct_disabled_falls_back() {
+        let c = GatewayConfig { cn_direct_enabled: false, ..GatewayConfig::default() };
+        let d = decide("www.baidu.com", &c, &[]);
+        assert_eq!(d.action, RuleAction::Direct);
+        assert_eq!(d.matched_rule, None);
+        let d = decide("www.example.cn", &c, &[]);
+        assert_eq!(d.action, RuleAction::Direct);
+        assert_eq!(d.matched_rule, None);
+    }
+
+    #[test]
+    fn leading_dot_suffix_matches() {
+        // 校验层接受 ".google.com"，匹配层必须同样规范化后命中。
+        assert!(suffix_matches("google.com", ".google.com"));
+        assert!(suffix_matches("mail.google.com", ".google.com"));
+        assert!(suffix_matches("mail.google.com", "google.com"));
+        assert!(!suffix_matches("badgoogle.com", ".google.com"));
+        // 结构体字面量绕过 Rule::new 时同样成立
+        let users = vec![Rule {
+            suffix: ".google.com".to_string(),
+            action: RuleAction::Reject,
+            source: RuleSource::User,
+        }];
+        assert_eq!(decide("mail.google.com", &cfg(), &users).action, RuleAction::Reject);
+        assert_eq!(decide("google.com", &cfg(), &users).action, RuleAction::Reject);
     }
 
     #[test]
@@ -262,6 +324,20 @@ mod tests {
         t.add(Rule::new("a.com", RuleAction::Direct, RuleSource::User));
         t.add(Rule::new("a.com", RuleAction::Reject, RuleSource::User));
         assert_eq!(t.rules().len(), 1);
+        assert_eq!(t.rules()[0].action, RuleAction::Reject);
+    }
+
+    #[test]
+    fn user_rule_table_dedups_leading_dot() {
+        let mut t = UserRuleTable::new();
+        t.add(Rule {
+            suffix: ".a.com".to_string(),
+            action: RuleAction::Direct,
+            source: RuleSource::User,
+        });
+        t.add(Rule::new("a.com", RuleAction::Reject, RuleSource::User));
+        assert_eq!(t.rules().len(), 1);
+        assert_eq!(t.rules()[0].suffix, "a.com");
         assert_eq!(t.rules()[0].action, RuleAction::Reject);
     }
 }
