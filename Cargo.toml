@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/wc-task-core", "crates/wc-storage", "crates/wc-gateway", "crates/wc-bindings", "crates/wc-audit", "crates/wc-hand"]
+members = ["crates/wc-task-core", "crates/wc-storage", "crates/wc-gateway", "crates/wc-bindings", "crates/wc-audit", "crates/wc-hand", "crates/wc-task-server"]
 
 [workspace.package]
 edition = "2021"
