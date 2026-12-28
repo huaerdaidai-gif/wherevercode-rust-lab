@@ -76,7 +76,12 @@ pub fn validate_rules(rules: &[Rule]) -> Result<(), ValidationError> {
     for r in rules {
         validate_rule(r)?;
         validate_rule_source(r)?;
-        let key = r.suffix.trim_start_matches('.').to_lowercase();
+        // 重复键必须与匹配层用同一完整规范化（trim + 去前导点 + lowercase），
+        // 否则 `a.com` 与 ` a.com ` 会被判为不同键绕过判重
+        let key = crate::normalize_suffix(&r.suffix);
+        if key.is_empty() {
+            return Err(ValidationError::EmptyRuleSuffix);
+        }
         if !seen.insert(key) {
             // 重复后缀：后写覆盖先写是语义允许的，但校验层视为可疑配置
             return Err(ValidationError::InvalidRuleSuffix {
@@ -169,6 +174,42 @@ mod tests {
         assert!(validate_rules(&rules).is_err());
         let only_builtin = vec![Rule::new("b.com", RuleAction::Direct, RuleSource::Builtin)];
         assert!(validate_rules(&only_builtin).is_err());
+    }
+
+    #[test]
+    fn rules_reject_whitespace_variant_duplicate() {
+        // 前后空白变体经完整规范化后与原后缀同键，必须判重
+        let rules = vec![
+            rule("a.com"),
+            Rule {
+                suffix: " a.com ".to_string(),
+                action: RuleAction::Direct,
+                source: RuleSource::User,
+            },
+        ];
+        assert!(validate_rules(&rules).is_err());
+        // 空白 + 前导点 + 大小写混合变体同样判重
+        let rules = vec![
+            rule("a.com"),
+            Rule {
+                suffix: " .A.com ".to_string(),
+                action: RuleAction::Direct,
+                source: RuleSource::User,
+            },
+        ];
+        assert!(validate_rules(&rules).is_err());
+    }
+
+    #[test]
+    fn normalized_empty_suffix_rejected() {
+        // 规范化后为空（全空白 / 仅前导点）必须被拒绝
+        assert_eq!(
+            validate_rule(&rule("   ")),
+            Err(ValidationError::EmptyRuleSuffix)
+        );
+        assert!(validate_rules(&[rule(" . ")]).is_err());
+        assert!(validate_rules(&[rule("...")]).is_err());
+        assert!(validate_rules(&[rule("   ")]).is_err());
     }
 
     #[test]
