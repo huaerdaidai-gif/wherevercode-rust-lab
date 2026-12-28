@@ -1,0 +1,6 @@
+[package]
+name = "wc-channel"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Channel realtime signaling type layer: mention/wake/presence, dedup keys, idempotency. Pure types + validation, no IO."
