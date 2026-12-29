@@ -61,11 +61,14 @@ impl<S: Store> PersistentAudit<S> {
                 log: AuditLog::new(),
                 recovered_from_backup: false,
             }),
-            (Some(Ok(log)), None) => Ok(Self {
-                store,
-                log,
-                recovered_from_backup: false,
-            }),
+            (Some(Ok(log)), None) => {
+                store.put(NAMESPACE, BACKUP_KEY, log.to_bytes())?;
+                Ok(Self {
+                    store,
+                    log,
+                    recovered_from_backup: false,
+                })
+            }
             (None, Some(Ok(log))) => {
                 store.put(NAMESPACE, PRIMARY_KEY, log.to_bytes())?;
                 Ok(Self {

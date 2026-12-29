@@ -45,6 +45,18 @@ impl<R: Read> FrameReader<R> {
     /// skipped and counted, not returned as an error. EOF in the
     /// middle of a frame is [`RuntimeError::TruncatedFrame`]; an IO
     /// error keeps the buffered bytes so the call can be retried.
+    ///
+    /// An incomplete frame at the buffer head is ambiguous while
+    /// the stream is open: it may be a genuine frame still arriving
+    /// in fragments (whose payload may itself contain frame-like
+    /// bytes), so the reader waits for more bytes instead of
+    /// resyncing into its payload. Once enough bytes arrive the
+    /// CRC decides: valid frames are returned, corrupt ones resync
+    /// past the next magic. At EOF the head frame can never
+    /// complete, so the reader then scans for a later complete
+    /// valid frame in the buffer and recovers it, skipping the
+    /// pseudo-header; only when no such frame exists is the
+    /// remainder reported as [`RuntimeError::TruncatedFrame`].
     pub fn next_frame(&mut self) -> Result<Option<Frame>, RuntimeError> {
         loop {
             if !self.buf.is_empty() {
@@ -55,6 +67,18 @@ impl<R: Read> FrameReader<R> {
                     }
                     Err(ProtocolError::Incomplete { needed, have }) => {
                         if self.eof {
+                            // The head frame can never complete now.
+                            // If a complete valid frame sits later in
+                            // the buffer (a pseudo-header declaring
+                            // more payload than ever arrived, followed
+                            // by a real frame), recover that frame
+                            // instead of swallowing it as truncation.
+                            if let Some(at) = find_valid_frame(&self.buf[1..]) {
+                                let drain = at + 1;
+                                self.skipped += drain as u64;
+                                self.buf.drain(..drain);
+                                continue;
+                            }
                             // A lone trailing magic byte or other
                             // short garbage at EOF is corruption,
                             // not a truncated frame, when it cannot
@@ -112,6 +136,22 @@ impl<R: Read> FrameReader<R> {
 
 fn find_magic(bytes: &[u8]) -> Option<usize> {
     bytes.windows(2).position(|w| w == MAGIC)
+}
+
+/// Offset of the first complete valid frame in `bytes`, scanning
+/// successive magic positions. A candidate must decode in full
+/// (CRC included); incomplete or corrupt candidates are passed
+/// over so a false magic cannot hide a later real frame.
+fn find_valid_frame(bytes: &[u8]) -> Option<usize> {
+    let mut from = 0;
+    while let Some(at) = find_magic(&bytes[from..]) {
+        let pos = from + at;
+        if Frame::decode(&bytes[pos..]).is_ok() {
+            return Some(pos);
+        }
+        from = pos + 1;
+    }
+    None
 }
 
 /// Writes `wc-protocol` frames to a byte stream, flushing each one
