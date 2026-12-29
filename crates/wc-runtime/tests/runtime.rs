@@ -254,3 +254,94 @@ fn mention_codec_rejects_corruption_strictly() {
     bad_magic[0] = b'X';
     assert!(decode_mention(&bad_magic).is_err());
 }
+
+/// Store that fails puts to one named key while armed.
+struct FailKeyStore {
+    inner: MemoryStore,
+    fail_key: std::rc::Rc<std::cell::Cell<bool>>,
+}
+impl Store for FailKeyStore {
+    fn get(&self, ns: &str, key: &str) -> Result<Option<Vec<u8>>, StorageError> {
+        self.inner.get(ns, key)
+    }
+    fn put(&self, ns: &str, key: &str, value: Vec<u8>) -> Result<(), StorageError> {
+        if self.fail_key.get() && key == "primary" {
+            return Err(StorageError::Io(io::Error::from(io::ErrorKind::Other)));
+        }
+        self.inner.put(ns, key, value)
+    }
+    fn delete(&self, ns: &str, key: &str) -> Result<(), StorageError> {
+        self.inner.delete(ns, key)
+    }
+    fn list_keys(&self, ns: &str) -> Result<Vec<String>, StorageError> {
+        self.inner.list_keys(ns)
+    }
+}
+
+#[test]
+fn backup_newer_than_primary_is_recovered_not_lost() {
+    // Real fault injection: backup.put lands, primary.put fails.
+    // Append errors and memory stays at 1 entry, but reopen must
+    // arbitrate to the newer backup, not drop the entry.
+    let arm = std::rc::Rc::new(std::cell::Cell::new(false));
+    let store = FailKeyStore {
+        inner: MemoryStore::new(),
+        fail_key: arm.clone(),
+    };
+    let mut audit = PersistentAudit::open(store).unwrap();
+    assert_eq!(audit.append(1000, "muse", "claim", "task-1").unwrap(), 0);
+    arm.set(true);
+    assert!(audit.append(2000, "chatgpt", "verdict", "approve").is_err());
+    assert_eq!(audit.log().len(), 1);
+    arm.set(false);
+    let store = audit.into_store();
+    let mut reopened = PersistentAudit::open(store).unwrap();
+    assert!(reopened.recovered_from_backup());
+    assert_eq!(reopened.log().len(), 2);
+    assert_eq!(reopened.log().entries()[1].action(), "verdict");
+    assert_eq!(reopened.append(3000, "muse", "merge", "main").unwrap(), 2);
+    assert_eq!(reopened.log().verify(), Ok(()));
+}
+
+#[test]
+fn crash_between_slot_writes_recovers_newest_on_reopen() {
+    let store = FailKeyStore {
+        inner: MemoryStore::new(),
+        fail_key: std::rc::Rc::new(std::cell::Cell::new(false)),
+    };
+    let mut audit = PersistentAudit::open(store).unwrap();
+    audit.append(1000, "muse", "claim", "task-1").unwrap();
+    // Arm failure through a second append attempt on a store we
+    // control: swap is not available, so simulate the crash state
+    // directly: backup = 2-entry log, primary = its 1-entry prefix.
+    let mut newer = audit.log().clone();
+    newer.append(2000, "chatgpt", "verdict", "approve");
+    let store = audit.into_store();
+    store
+        .inner
+        .put("runtime-audit", "backup", newer.to_bytes())
+        .unwrap();
+    let mut reopened = PersistentAudit::open(store).unwrap();
+    assert!(reopened.recovered_from_backup());
+    assert_eq!(reopened.log().len(), 2);
+    assert_eq!(reopened.log().entries()[1].action(), "verdict");
+    // Next append continues the sequence, no dup or gap.
+    assert_eq!(reopened.append(3000, "muse", "merge", "main").unwrap(), 2);
+    assert_eq!(reopened.log().verify(), Ok(()));
+}
+
+#[test]
+fn diverged_valid_slots_fail_closed() {
+    let store = MemoryStore::new();
+    let mut a = wc_audit::AuditLog::new();
+    a.append(1000, "muse", "claim", "task-1");
+    let mut b = wc_audit::AuditLog::new();
+    b.append(1000, "chatgpt", "claim", "task-1");
+    store.put("runtime-audit", "primary", a.to_bytes()).unwrap();
+    store.put("runtime-audit", "backup", b.to_bytes()).unwrap();
+    match PersistentAudit::open(store) {
+        Err(RuntimeError::CorruptAudit { .. }) => {}
+        Err(e) => panic!("expected CorruptAudit, got {e}"),
+        Ok(_) => panic!("expected CorruptAudit, opened ok"),
+    }
+}
