@@ -4,6 +4,7 @@ use std::fmt;
 
 /// 校验错误
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ValidationError {
     /// 规则后缀为空或全空白
     EmptyRuleSuffix,
