@@ -47,7 +47,6 @@ fn byte_at_a_time_stream_decode() {
     let a = Frame::new(MessageType::Hello, b"hi".to_vec()).unwrap();
     let b = Frame::new(MessageType::Result, vec![7; 5]).unwrap();
     let mut buf = a.encode();
-    let a_len = buf.len();
     buf.extend_from_slice(&b.encode());
 
     let mut got_a = None;
@@ -96,13 +95,10 @@ fn length_field_covers_all_boundary_edges() {
     assert_eq!(z.len(), HEADER_LEN + CRC_LEN);
     assert!(Frame::decode(&z).is_ok());
 
-    // declared length one byte short of what the buffer holds -> Incomplete
+    // tampered declared length surfaces as CrcMismatch or Incomplete
     let mut tampered = valid_frame(b"12345");
     let declared = u32::from_be_bytes([tampered[4], tampered[5], tampered[6], tampered[7]]) as usize;
     tampered[4] = (declared - 1) as u8;
-    // CRC now mismatches, but the length shrink must surface first as
-    // Incomplete only if the frame is truncated; with a full buffer it
-    // surfaces as CrcMismatch because total still fits.
     assert!(matches!(
         Frame::decode(&tampered),
         Err(Error::CrcMismatch { .. }) | Err(Error::Incomplete { .. })
@@ -201,7 +197,7 @@ fn crc_covers_header_and_payload_not_crc_itself() {
 fn error_display_and_clone_are_sane() {
     let cases = [
         Error::Incomplete { needed: 8, have: 3 },
-        Error::BadMagic([0xXX, 0xYY]),
+        Error::BadMagic([0xAB, 0xCD]),
         Error::UnsupportedVersion(7),
         Error::UnknownMessageType(9),
         Error::PayloadTooLarge(1),
