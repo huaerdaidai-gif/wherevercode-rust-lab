@@ -46,6 +46,7 @@ pub const MAX_IDEMPOTENCY_KEY_CHARS: usize = 200;
 /// `task_forbidden`. `code` is the stable machine code; `message` is
 /// human-readable Chinese matching the baseline wording.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TaskError {
     status: u16,
     code: String,

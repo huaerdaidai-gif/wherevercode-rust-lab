@@ -14,7 +14,7 @@ pub fn decide(host: &str, config: &GatewayConfig, user_rules: &[Rule]) -> Decisi
     for rule in user_rules.iter().rev() {
         if suffix_matches(&host_l, &rule.suffix) {
             return Decision {
-                action: rule.action.clone(),
+                action: rule.action,
                 matched_rule: Some(format!("user rule: {}", normalize_suffix(&rule.suffix))),
             };
         }

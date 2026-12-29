@@ -1,12 +1,11 @@
 //! 订阅节点与选择策略。
 
-/// 一个订阅节点
+/// 一个订阅节点。字段私有：只能经 [`SubNode::new`] 构造，
+/// `name` 恒为去首尾空白形式。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubNode {
-    /// 节点名称，如 "jp-01"
-    pub name: String,
-    /// 最近一次探测延迟（毫秒）；None = 未探测/不可测
-    pub latency_ms: Option<u32>,
+    pub(crate) name: String,
+    pub(crate) latency_ms: Option<u32>,
 }
 
 impl SubNode {
@@ -15,6 +14,16 @@ impl SubNode {
             name: name.trim().to_string(),
             latency_ms,
         }
+    }
+
+    /// 节点名称，如 "jp-01"
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// 最近一次探测延迟（毫秒）；None = 未探测/不可测
+    pub fn latency_ms(&self) -> Option<u32> {
+        self.latency_ms
     }
 
     /// 节点是否可用：有名字且（未探测 或 延迟在阈值内）

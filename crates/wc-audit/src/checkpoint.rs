@@ -5,6 +5,7 @@ use crate::log::AuditLog;
 /// Why a checkpoint check failed: the chain itself is broken, or it does
 /// not end where the caller recorded it should (truncation / extension).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CheckpointError {
     /// [`AuditLog::verify`] failed at this expected `seq`.
     BrokenChain(u64),

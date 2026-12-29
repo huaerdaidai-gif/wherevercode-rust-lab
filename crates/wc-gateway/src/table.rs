@@ -6,6 +6,7 @@ use crate::rule::Rule;
 use crate::suffix::normalize_suffix;
 
 /// 用户规则表辅助类型：按 suffix 去重
+#[derive(Debug)]
 pub struct UserRuleTable {
     map: HashMap<String, Rule>,
 }
@@ -18,8 +19,8 @@ impl UserRuleTable {
     }
 
     pub fn add(&mut self, mut rule: Rule) {
-        // 结构体字面量构造的规则可能带前导点/大写，入表前统一规范化，
-        // 使 ".a.com" 与 "a.com" 视为同一后缀去重。
+        // Rule::new 已规范化 suffix；入表前再规范化一次是幂等的
+        // 纵深防御，保证去重键恒为规范化形式。
         rule.suffix = normalize_suffix(&rule.suffix);
         self.map.insert(rule.suffix.clone(), rule);
     }
@@ -54,11 +55,7 @@ mod tests {
     #[test]
     fn user_rule_table_dedups_leading_dot() {
         let mut t = UserRuleTable::new();
-        t.add(Rule {
-            suffix: ".a.com".to_string(),
-            action: RuleAction::Direct,
-            source: RuleSource::User,
-        });
+        t.add(Rule::new(".a.com", RuleAction::Direct, RuleSource::User));
         t.add(Rule::new("a.com", RuleAction::Reject, RuleSource::User));
         assert_eq!(t.rules().len(), 1);
         assert_eq!(t.rules()[0].suffix, "a.com");

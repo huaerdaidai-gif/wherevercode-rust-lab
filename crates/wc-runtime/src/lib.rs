@@ -1,0 +1,45 @@
+//! wc-runtime: the real-IO layer above the pure crates.
+//!
+//! The pure crates (`wc-protocol`, `wc-audit`, `wc-channel`,
+//! `wc-storage`) deliberately perform no IO or only abstract it. This
+//! crate wires them to real byte streams and durable storage:
+//!
+//! - [`FrameReader`] / [`FrameWriter`]: `wc-protocol` frames over any
+//!   [`std::io::Read`] / [`std::io::Write`] (TCP socket, pipe, file).
+//!   Partial reads are reassembled, `Interrupted` is retried, a clean
+//!   EOF at a frame boundary reads as `Ok(None)`, a truncated final
+//!   frame is an error, and corrupt bytes (garbage, bad CRC, unknown
+//!   version/type, oversized length) are skipped by resynchronising
+//!   on the next frame magic instead of killing the stream. Skipped
+//!   bytes are counted in [`FrameReader::skipped_bytes`], never
+//!   silently hidden.
+//! - [`PersistentAudit`]: an [`wc_audit::AuditLog`] stored through a
+//!   [`wc_storage::Store`] in two slots (primary + backup). Every
+//!   append writes the new bytes to the backup slot first, then the
+//!   primary, and only then updates memory, so a failed write never
+//!   leaves memory ahead of disk. On open, a corrupt or unverifiable
+//!   primary falls back to a verified backup and repairs the
+//!   primary; if both slots are corrupt it fails closed and
+//!   overwrites nothing.
+//! - [`ChannelInbox`]: a persistent [`wc_channel::DedupLedger`] so a mention
+//!   re-delivered after a process restart is still a duplicate. A
+//!   failed persist rolls the in-memory insert back, so the caller
+//!   can retry instead of losing the signal.
+//! - [`encode_mention`] / [`decode_mention`]: the frozen `WCM1`
+//!   byte layout for a [`wc_channel::MentionSignal`], pinned by golden vectors
+//!   in `tests/golden.rs` for storage/wire migration.
+//!
+//! No clock is read and no network address is chosen here: callers
+//! supply timestamps and already-connected streams.
+
+mod audit_store;
+mod error;
+mod inbox;
+mod mention_codec;
+mod stream;
+
+pub use audit_store::PersistentAudit;
+pub use error::RuntimeError;
+pub use inbox::ChannelInbox;
+pub use mention_codec::{decode_mention, encode_mention, MENTION_MAGIC};
+pub use stream::{FrameReader, FrameWriter};

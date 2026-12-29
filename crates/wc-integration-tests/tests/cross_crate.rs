@@ -837,7 +837,7 @@ fn storage_and_bindings_reject_illegal_input_explicitly() {
         .expect("present");
     let err =
         State::parse(std::str::from_utf8(&raw).expect("utf8")).expect_err("unknown state rejected");
-    assert_eq!(err.input, "bogus-state");
+    assert_eq!(err.input(), "bogus-state");
 
     // Bindings negatives: unknown wire values, legacy shell states
     // with no core counterpart, illegal transitions, closed handle.

@@ -10,3 +10,7 @@ description = "Task-dispatch state machine per contracts/transitions.json: pure 
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "perf"
+harness = false
