@@ -10,6 +10,7 @@ explicit registry sources) must fail.
 """
 
 import importlib.util
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -295,6 +296,79 @@ camino = { workspace = true, optional = true }
                     any(name in f and "wc-bindings" in f for f in failures),
                     failures,
                 )
+
+    def test_member_outside_repo_with_unsafe_fails(self):
+        # A member escaping the repository root must fail closed even
+        # though its manifest is well-formed: its sources would otherwise
+        # evade the unsafe scan entirely.
+        root = self.build(
+            root_manifest=ROOT_MANIFEST.replace(
+                'members = ["crates/wc-a", "crates/wc-bindings"]',
+                'members = ["crates/wc-a", "crates/wc-bindings", "../external-member"]',
+            )
+        )
+        external = root.parent / "external-member"
+        (external / "src").mkdir(parents=True)
+        self.addCleanup(lambda: __import__("shutil").rmtree(external, ignore_errors=True))
+        (external / "Cargo.toml").write_text(
+            '[package]\nname = "external-member"\n\n[lints]\nworkspace = true\n',
+            encoding="utf-8",
+        )
+        (external / "src" / "lib.rs").write_text(
+            "pub unsafe fn f() {}\n", encoding="utf-8"
+        )
+        failures, _, _ = AUDIT.audit(root)
+        self.assertTrue(any("outside crates/" in f for f in failures), failures)
+
+    def test_member_inside_repo_outside_crates_fails(self):
+        root = self.build(
+            root_manifest=ROOT_MANIFEST.replace(
+                'members = ["crates/wc-a", "crates/wc-bindings"]',
+                'members = ["crates/wc-a", "crates/wc-bindings", "tools/wc-tool"]',
+            )
+        )
+        tool = root / "tools" / "wc-tool" / "src"
+        tool.mkdir(parents=True)
+        (root / "tools" / "wc-tool" / "Cargo.toml").write_text(
+            '[package]\nname = "wc-tool"\n\n[lints]\nworkspace = true\n',
+            encoding="utf-8",
+        )
+        (tool / "lib.rs").write_text("pub fn f() {}\n", encoding="utf-8")
+        failures, _, _ = AUDIT.audit(root)
+        self.assertTrue(any("outside crates/" in f for f in failures), failures)
+
+    def test_member_glob_pattern_fails(self):
+        failures = self.failures(
+            root_manifest=ROOT_MANIFEST.replace(
+                'members = ["crates/wc-a", "crates/wc-bindings"]',
+                'members = ["crates/*"]',
+            )
+        )
+        self.assertTrue(any("explicit path" in f for f in failures), failures)
+
+    def test_symlinked_source_escaping_member_fails(self):
+        root = self.build()
+        outside = root / "outside.rs"
+        outside.write_text("pub unsafe fn f() {}\n", encoding="utf-8")
+        link = root / "crates" / "wc-a" / "src" / "linked.rs"
+        try:
+            os.symlink(outside, link)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks unavailable")
+        failures, _, _ = AUDIT.audit(root)
+        self.assertTrue(
+            any("outside the member directory" in f for f in failures), failures
+        )
+
+    def test_unsafe_in_nested_member_source_fails(self):
+        # Regression: the scan covers every verified member directory,
+        # including nested module files, not just src/lib.rs.
+        root = self.build()
+        nested = root / "crates" / "wc-a" / "src" / "inner"
+        nested.mkdir()
+        (nested / "mod.rs").write_text("pub unsafe fn f() {}\n", encoding="utf-8")
+        failures, _, _ = AUDIT.audit(root)
+        self.assertTrue(any("unsafe keyword" in f for f in failures), failures)
 
     def test_uniffi_explicit_non_optional_passes(self):
         bindings = BINDINGS_MANIFEST.replace(
