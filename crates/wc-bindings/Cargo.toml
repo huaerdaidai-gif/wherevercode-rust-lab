@@ -23,4 +23,5 @@ required-features = ["bindgen"]
 
 [dependencies]
 uniffi = "0.28"
+wc-task-core = { path = "../wc-task-core" }
 camino = { version = "1", optional = true }
