@@ -22,7 +22,29 @@ pub enum BindingErrorCode {
 }
 
 impl BindingErrorCode {
+    /// Every code, in wire order (Rust-side completeness helper, not
+    /// exported across the FFI boundary). `Ok` is included: it is a wire
+    /// value shells may receive from non-FFI paths, but it deliberately
+    /// has no [`BindingError`] counterpart, because a successful FFI call
+    /// returns its value instead of an error.
+    pub const ALL: [Self; 8] = [
+        Self::Ok,
+        Self::InvalidArgument,
+        Self::InvalidTaskState,
+        Self::InvalidHandle,
+        Self::HandleClosed,
+        Self::AlreadyClosed,
+        Self::HandleIdExhausted,
+        Self::InvalidTransition,
+    ];
+
     /// Convert a stable wire code back to an enum.
+    ///
+    /// An unknown code (including negative values and codes appended by a
+    /// newer core than the shell was built against) maps to
+    /// [`BindingError::InvalidArgument`]. That mapping is lossy by design:
+    /// shells must treat it as "unrecognised code", not as proof the
+    /// original failure was an argument error.
     pub fn from_i32(value: i32) -> Result<Self, BindingError> {
         match value {
             0 => Ok(Self::Ok),
@@ -57,6 +79,18 @@ pub enum BindingError {
 }
 
 impl BindingError {
+    /// Every error variant, in wire-code order (Rust-side completeness
+    /// helper, not exported across the FFI boundary).
+    pub const ALL: [Self; 7] = [
+        Self::InvalidArgument,
+        Self::InvalidTaskState,
+        Self::InvalidHandle,
+        Self::HandleClosed,
+        Self::AlreadyClosed,
+        Self::HandleIdExhausted,
+        Self::InvalidTransition,
+    ];
+
     /// Stable numeric mapping for languages that prefer integer errors.
     pub fn code(self) -> BindingErrorCode {
         match self {

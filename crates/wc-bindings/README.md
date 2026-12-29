@@ -9,9 +9,13 @@ sandbox and is not yet linked into either app shell.
 - `CoreHandle` (UniFFI object): `new()`, `handle_id()`, `state()`,
   `is_closed()`, `close()`, `health_check()`, `echo_task_state_checked(i32)`,
   `validate_task_transition(kind, from, action)`,
-  `is_terminal_task_state(state)`.
+  `is_terminal_task_state(state)`, `task_state_name(state)`,
+  `parse_task_state(name)`, `queued_task(kind)`,
+  `apply_task_transition(snapshot, action)`.
   Lifecycle is mutex-serialized; a second `close()` returns
   `BindingError::AlreadyClosed`, use after close returns `HandleClosed`.
+- `TaskSnapshot` (UniFFI record): a task `kind` + `state` pair copied by
+  value in both directions (see Ownership below).
 - `TaskState`, `TaskKind`, `HandleState`, `BindingErrorCode` enums with
   stable `i32` wire values (append-only; never renumber — generated
   bindings bake the numbers in).
@@ -37,6 +41,69 @@ variants have no core counterpart, so core-backed calls reject them
 with `BindingError::InvalidTaskState` instead of guessing a mapping.
 `TaskKind` mirrors the core kinds one-to-one (`Work` 0, `Review` 1,
 `Pack` 2).
+
+### Surface completeness matrix
+
+Every `wc-task-core` capability is reachable from the shell; the other
+workspace crates are deliberately not exposed yet. A crate crosses this
+boundary only with its own shell contract (lifecycle, error mapping,
+ownership), never by re-exporting its Rust API wholesale.
+
+| Crate | Exposed | Notes |
+| --- | --- | --- |
+| `wc-task-core` | Yes, fully | `transition` → `validate_task_transition` / `apply_task_transition`; `is_terminal` → `is_terminal_task_state`; `State::as_str` / `State::parse` → `task_state_name` / `parse_task_state`; encapsulated `Task` → by-value `TaskSnapshot` (core has no rehydration constructor, so snapshots apply through the same transition table). `TransitionError` / `StateParseError` detail is not exported: the shell already holds the inputs, and echoing untrusted strings back would add a log-injection path. |
+| `wc-audit` | No | Stateful append-only log with hash chain; needs a storage/lifecycle contract first. |
+| `wc-channel` | No | Stateful dedup/sequence/presence state; needs a session contract first. |
+| `wc-gateway` | No | Routing decisions need a config/subscription contract; node data must not leak into shell logs. |
+| `wc-hand` | No | Device-action gate; exposing it is a security decision for the shell, not a binding detail. |
+| `wc-protocol` | No | Byte-frame codec; shells should not hand-roll frames until a message-level contract exists. |
+| `wc-storage` | No | File I/O with platform paths; needs a sandbox-directory contract per shell. |
+| `wc-task-server` | No | Server-side service (leases, review, packs); not a shell capability. |
+
+### Error mapping
+
+One structured error (`BindingError`) crosses the boundary; every
+variant has a stable, append-only wire code (`BindingErrorCode`).
+`Ok = 0` is a wire value only and has no `BindingError` counterpart — a
+successful call returns its value instead of an error.
+
+| Code | Variant | Raised when |
+| --- | --- | --- |
+| 1 | `InvalidArgument` | Unknown `TaskKind`/`HandleState`/error-code wire value; unknown error codes map here lossily (treat as "unrecognised code", e.g. from a newer core). |
+| 2 | `InvalidTaskState` | Unknown `TaskState` wire value, legacy shell state in a core-backed call, or a non-canonical state name. The offending input is never echoed. |
+| 3 | `InvalidHandle` | Zero handle id, or the lifecycle mutex was poisoned by an earlier panic. Never a panic across the boundary. |
+| 4 | `HandleClosed` | Any use of a closed handle. Lifecycle errors win over argument errors (fixed precedence). |
+| 5 | `AlreadyClosed` | Second `close()`; exactly one concurrent `close()` succeeds. |
+| 6 | `HandleIdExhausted` | Handle id space exhausted; ids are never reused or wrapped. |
+| 7 | `InvalidTransition` | Illegal (kind, from, action) triple, including empty/oversized/NUL-bearing action strings. |
+
+`handle_id()`, `state()` and `is_closed()` stay available after
+`close()` by design, so a shell can log which handle it closed.
+
+### Memory, ownership and threading
+
+- The generated Kotlin/Swift `CoreHandle` object owns one
+  reference-counted Rust handle. Keep it alive while calling it and let
+  the generated bindings release it (Kotlin `close()`/`destroy()`,
+  Swift deinit, per the generated code). No raw pointer crosses this
+  boundary and the shell never frees Rust memory itself.
+- Dropping the shell object without `close()` is safe (quiet release,
+  no leak, no panic). `close()` is logical invalidation, not a memory
+  operation: call it when later use must fail loudly instead of
+  succeeding on a stale reference.
+- Strings, enums and `TaskSnapshot` records are owned copies in both
+  directions. The shell may keep returned values after the handle is
+  closed or dropped, and mutating a shell-side snapshot never mutates
+  Rust state; `apply_task_transition` returns the next snapshot and
+  leaves the caller's copy unchanged.
+- Methods may be called concurrently from multiple shell threads on
+  the same handle; all of them serialize on the lifecycle mutex, so no
+  call observes a half-closed handle. Distinct handles are fully
+  independent.
+- Input strings are consumed by value and validated exactly (no
+  trimming or case folding). Hostile input (empty, oversized, embedded
+  NUL, non-ASCII) is rejected with a structured error, never a panic.
+
 
 ## Crate types
 
@@ -74,6 +141,23 @@ cargo run -p wc-bindings --features bindgen --bin uniffi-bindgen -- \
 The `bindgen` feature is off by default so shell builds do not compile
 the bindgen dependency tree into the shipped library.
 
+### Checking generated bindings carry the full surface
+
+Generation succeeding only proves output is non-empty; it does not
+prove every exported type, method and enum variant survived into both
+languages. Run the consistency check after changing the surface:
+
+```sh
+bash crates/wc-bindings/scripts/check-bindings-consistency.sh
+```
+
+It regenerates Kotlin + Swift bindings from a host-built library and
+fails, naming each missing symbol, if any expected type, method or
+variant is absent from either language (comparison is case- and
+underscore-insensitive, because the generators rename `snake_case`).
+Add new exports to the script's symbol list in the same change that
+adds them to the Rust surface.
+
 ## Shell integration (not yet done)
 
 - Android: cross-compile the `cdylib` per ABI (`aarch64-linux-android`,
@@ -86,14 +170,15 @@ the bindgen dependency tree into the shipped library.
 
 ## Verification status
 
-- Host smoke tests: `tests/shell_smoke.rs` exercises the public surface
-  in shell call order and `tests/core_surface.rs` covers the
-  core-backed transition validation; run with
+- Host tests: `tests/shell_smoke.rs` (shell call order),
+  `tests/core_surface.rs` (core-backed transition validation) and
+  `tests/ffi_contract.rs` (surface completeness, error mapping,
+  ownership/threading conventions); run with
   `cargo test -p wc-bindings`.
-- Binding generation from a host-built library: verified by
-  `scripts/generate-bindings.sh` (Kotlin + Swift output non-empty) for
-  the original surface; regenerating bindings for the core-backed
-  exports above is **NOT_RUN**.
-- On-device Android/iOS shell integration: **NOT_RUN** — no shell build
-  links this crate yet, and no cross-compiled artifact has been loaded
-  on a device or simulator.
+- Binding generation + consistency: `scripts/check-bindings-consistency.sh`
+  regenerates Kotlin + Swift bindings from a host-built library and
+  asserts the full exported surface is present in both languages.
+- Real shell compile/link: **NOT_RUN** — no Android/iOS shell build
+  compiles or links this crate or the generated bindings yet.
+- On-device Android/iOS shell integration: **NOT_RUN** — no
+  cross-compiled artifact has been loaded on a device or simulator.
