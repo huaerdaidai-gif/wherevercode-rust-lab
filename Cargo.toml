@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/wc-task-core", "crates/wc-storage", "crates/wc-gateway", "crates/wc-bindings", "crates/wc-audit", "crates/wc-hand", "crates/wc-channel", "crates/wc-protocol", "crates/wc-task-server", "crates/wc-integration-tests"]
+members = ["crates/wc-task-core", "crates/wc-storage", "crates/wc-gateway", "crates/wc-bindings", "crates/wc-audit", "crates/wc-hand", "crates/wc-channel", "crates/wc-protocol", "crates/wc-task-server", "crates/wc-integration-tests", "crates/wc-runtime"]
 
 [workspace.package]
 version = "0.1.0"
