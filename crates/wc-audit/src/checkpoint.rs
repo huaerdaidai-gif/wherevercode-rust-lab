@@ -1,3 +1,5 @@
+use std::fmt;
+
 use crate::log::AuditLog;
 
 /// Why a checkpoint check failed: the chain itself is broken, or it does
@@ -38,5 +40,45 @@ impl AuditLog {
             });
         }
         Ok(())
+    }
+}
+
+impl fmt::Display for CheckpointError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BrokenChain(seq) => write!(f, "audit chain broken at seq {seq}"),
+            Self::LengthMismatch { expected, actual } => {
+                write!(
+                    f,
+                    "audit length mismatch: expected {expected}, got {actual}"
+                )
+            }
+            Self::HeadMismatch { expected, actual } => {
+                write!(
+                    f,
+                    "audit head mismatch: expected {expected:#018x}, got {actual:#018x}"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for CheckpointError {}
+
+#[cfg(test)]
+mod tests {
+    use super::CheckpointError;
+
+    #[test]
+    fn checkpoint_error_is_std_error_with_display() {
+        let err: Box<dyn std::error::Error> = Box::new(CheckpointError::LengthMismatch {
+            expected: 3,
+            actual: 2,
+        });
+        assert_eq!(err.to_string(), "audit length mismatch: expected 3, got 2");
+        assert_eq!(
+            CheckpointError::BrokenChain(7).to_string(),
+            "audit chain broken at seq 7"
+        );
     }
 }
