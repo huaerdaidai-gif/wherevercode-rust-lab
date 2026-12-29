@@ -95,13 +95,15 @@ fn length_field_covers_all_boundary_edges() {
     assert_eq!(z.len(), HEADER_LEN + CRC_LEN);
     assert!(Frame::decode(&z).is_ok());
 
-    // tampered declared length surfaces as CrcMismatch or Incomplete
+    // Declared length minus one (low byte of the big-endian u32 at
+    // offset 7): the frame is long enough for the shorter declared
+    // length, so decode reaches the CRC check and reports CrcMismatch.
     let mut tampered = valid_frame(b"12345");
     let declared = u32::from_be_bytes([tampered[4], tampered[5], tampered[6], tampered[7]]) as usize;
-    tampered[4] = (declared - 1) as u8;
+    tampered[7] = (declared - 1) as u8;
     assert!(matches!(
         Frame::decode(&tampered),
-        Err(Error::CrcMismatch { .. }) | Err(Error::Incomplete { .. })
+        Err(Error::CrcMismatch { .. })
     ));
 }
 
@@ -112,8 +114,9 @@ fn version_zero_rejected() {
     let mut bytes = valid_frame(b"x");
     bytes[2] = 0;
     // fix crc so the version check is the only failure path
-    let crc = crc32(&bytes[..bytes.len() - CRC_LEN]);
-    bytes[bytes.len() - CRC_LEN..].copy_from_slice(&crc.to_be_bytes());
+    let n = bytes.len();
+    let crc = crc32(&bytes[..n - CRC_LEN]);
+    bytes[n - CRC_LEN..].copy_from_slice(&crc.to_be_bytes());
     assert_eq!(Frame::decode(&bytes), Err(Error::UnsupportedVersion(0)));
 }
 
@@ -122,8 +125,9 @@ fn version_two_and_higher_rejected() {
     for v in [2u8, 3, 127, 200, 255] {
         let mut bytes = valid_frame(b"x");
         bytes[2] = v;
-        let crc = crc32(&bytes[..bytes.len() - CRC_LEN]);
-        bytes[bytes.len() - CRC_LEN..].copy_from_slice(&crc.to_be_bytes());
+        let n = bytes.len();
+        let crc = crc32(&bytes[..n - CRC_LEN]);
+        bytes[n - CRC_LEN..].copy_from_slice(&crc.to_be_bytes());
         assert_eq!(Frame::decode(&bytes), Err(Error::UnsupportedVersion(v)), "version {v}");
     }
 }
@@ -171,11 +175,16 @@ fn crc_mismatch_reports_expected_and_actual() {
     let mut bytes = valid_frame(b"payload");
     let n = bytes.len();
     bytes[n - 1] ^= 0x01;
-    let expected = crc32(&bytes[..n - CRC_LEN]);
+    // lib.rs semantics: `expected` is the CRC stored in the frame tail,
+    // `actual` is crc32 recomputed over header+payload. Flipping a stored
+    // byte changes `expected` only; `actual` still equals crc32(body).
+    let computed = crc32(&bytes[..n - CRC_LEN]);
+    let stored = u32::from_be_bytes([bytes[n - 4], bytes[n - 3], bytes[n - 2], bytes[n - 1]]);
     match Frame::decode(&bytes) {
-        Err(Error::CrcMismatch { expected: e, actual }) => {
-            assert_eq!(e, expected);
-            assert_ne!(actual, expected);
+        Err(Error::CrcMismatch { expected, actual }) => {
+            assert_eq!(expected, stored);
+            assert_eq!(actual, computed);
+            assert_ne!(expected, actual);
         }
         other => panic!("expected CrcMismatch, got {other:?}"),
     }
