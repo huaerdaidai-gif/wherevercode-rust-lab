@@ -1,32 +1,7 @@
-//! 规则与订阅配置的校验：纯逻辑，不做真实网络 IO。
-//!
-//! 校验范围：
-//! - 用户规则：后缀非空、字符合法、无空动作组合
-//! - 订阅组：组名非空、节点列表非空、节点名非空
-//!
-//! 订阅组的校验入口也可经 [`crate::subscription::validate_group`] 调用，
-//! 两者共用本模块的错误类型。
+//! 用户规则校验：后缀合法性、来源与规范化判重。
 
+use super::error::ValidationError;
 use crate::{Rule, RuleAction, RuleSource};
-
-/// 校验错误
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ValidationError {
-    /// 规则后缀为空或全空白
-    EmptyRuleSuffix,
-    /// 规则后缀含非法字符（允许字母、数字、点、连字符）
-    InvalidRuleSuffix { suffix: String },
-    /// 规则后缀过长（> 253 字符，域名上限）
-    RuleSuffixTooLong { suffix: String },
-    /// 订阅组名为空
-    EmptyGroupName,
-    /// 订阅组节点列表为空
-    EmptyNodeList { group: String },
-    /// 订阅组内存在空节点名
-    EmptyNodeName { group: String },
-    /// 节点延迟阈值配置为 0（无意义）
-    ZeroMaxLatency { group: String },
-}
 
 /// 域名字符合法性：字母、数字、点、连字符
 fn is_valid_suffix_char(c: char) -> bool {

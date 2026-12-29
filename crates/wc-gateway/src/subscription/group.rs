@@ -1,80 +1,8 @@
-//! 订阅节点选择与故障转移：类型层实现，不做真实网络 IO。
-//!
-//! 核心概念：
-//! - [`SubNode`]：一个订阅节点（名称、延迟、可用性）
-//! - [`SelectorStrategy`]：选择策略（顺序 / 最快延迟 / 轮询加权）
-//! - [`SubscriptionGroup`]：节点集合 + 策略 + 故障转移
-//! - [`HealthState`]：节点健康状态，用于故障转移决策
+//! 订阅节点组：节点列表 + 选择策略 + 故障转移。
 
-/// 一个订阅节点
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SubNode {
-    /// 节点名称，如 "jp-01"
-    pub name: String,
-    /// 最近一次探测延迟（毫秒）；None = 未探测/不可测
-    pub latency_ms: Option<u32>,
-}
-
-impl SubNode {
-    pub fn new(name: &str, latency_ms: Option<u32>) -> Self {
-        SubNode {
-            name: name.trim().to_string(),
-            latency_ms,
-        }
-    }
-
-    /// 节点是否可用：有名字且（未探测 或 延迟在阈值内）
-    pub fn is_available(&self, max_latency_ms: u32) -> bool {
-        if self.name.is_empty() {
-            return false;
-        }
-        match self.latency_ms {
-            None => true,
-            Some(l) => l <= max_latency_ms,
-        }
-    }
-}
-
-/// 节点选择策略
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SelectorStrategy {
-    /// 固定顺序，取第一个可用节点
-    Ordered,
-    /// 取延迟最低的可用节点
-    LowestLatency,
-    /// 轮询（在可用节点间依次轮转）
-    RoundRobin,
-}
-
-/// 节点健康状态：连续失败达到阈值视为不健康，触发故障转移
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HealthState {
-    /// 连续失败次数
-    pub consecutive_failures: u32,
-    /// 判定不健康的失败阈值
-    pub failure_threshold: u32,
-}
-
-impl HealthState {
-    pub fn new(failure_threshold: u32) -> Self {
-        HealthState {
-            consecutive_failures: 0,
-            failure_threshold: failure_threshold.max(1),
-        }
-    }
-
-    pub fn record_success(&mut self) {
-        self.consecutive_failures = 0;
-    }
-
-    pub fn record_failure(&mut self) {
-        self.consecutive_failures = self.consecutive_failures.saturating_add(1);
-    }
-
-    pub fn is_healthy(&self) -> bool {
-        self.consecutive_failures < self.failure_threshold
-    }
-}
+use super::health::HealthState;
+use super::node::{SelectorStrategy, SubNode};
+use super::selection::{available_indices, pick_index};
 
 /// 订阅节点组：节点列表 + 选择策略 + 故障转移
 #[derive(Debug)]
@@ -113,38 +41,7 @@ impl SubscriptionGroup {
 
     /// 按策略选择一个可用节点；全部不可用时返回 None
     pub fn select(&mut self) -> Option<usize> {
-        let n = self.nodes.len();
-        if n == 0 {
-            return None;
-        }
-        let available: Vec<usize> = (0..n)
-            .filter(|&i| {
-                self.nodes[i].is_available(self.max_latency_ms)
-                    && self.health.get(i).map(|h| h.is_healthy()).unwrap_or(true)
-            })
-            .collect();
-        if available.is_empty() {
-            return None;
-        }
-        let idx = match self.strategy {
-            SelectorStrategy::Ordered => available[0],
-            SelectorStrategy::LowestLatency => available
-                .iter()
-                .copied()
-                .min_by_key(|&i| self.nodes[i].latency_ms.unwrap_or(u32::MAX))
-                .unwrap(),
-            SelectorStrategy::RoundRobin => {
-                // 从游标开始找第一个可用位置
-                let pos = available
-                    .iter()
-                    .position(|&i| i >= self.rr_cursor)
-                    .unwrap_or(0);
-                available[pos]
-            }
-        };
-        self.rr_cursor = (idx + 1) % n;
-        self.last_selected = Some(idx);
-        Some(idx)
+        self.pick(None)
     }
 
     /// 故障转移：排除最近一次选中的节点，再按策略选一个。
@@ -155,33 +52,21 @@ impl SubscriptionGroup {
     /// Ordered 取第一个，LowestLatency 取延迟最低，
     /// RoundRobin 从游标位置起轮转。
     pub fn failover(&mut self) -> Option<usize> {
-        let exclude = self.last_selected;
+        self.pick(self.last_selected)
+    }
+
+    /// select / failover 共用的选择路径：可用性与健康过滤、策略挑选、
+    /// 游标与 last_selected 更新只写一处，保证两条路径语义一致。
+    fn pick(&mut self, exclude: Option<usize>) -> Option<usize> {
         let n = self.nodes.len();
-        let available: Vec<usize> = (0..n)
-            .filter(|&i| {
-                Some(i) != exclude
-                    && self.nodes[i].is_available(self.max_latency_ms)
-                    && self.health.get(i).map(|h| h.is_healthy()).unwrap_or(true)
-            })
-            .collect();
+        if n == 0 {
+            return None;
+        }
+        let available = available_indices(&self.nodes, &self.health, self.max_latency_ms, exclude);
         if available.is_empty() {
             return None;
         }
-        let idx = match self.strategy {
-            SelectorStrategy::Ordered => available[0],
-            SelectorStrategy::LowestLatency => available
-                .iter()
-                .copied()
-                .min_by_key(|&i| self.nodes[i].latency_ms.unwrap_or(u32::MAX))
-                .unwrap(),
-            SelectorStrategy::RoundRobin => {
-                let pos = available
-                    .iter()
-                    .position(|&i| i >= self.rr_cursor)
-                    .unwrap_or(0);
-                available[pos]
-            }
-        };
+        let idx = pick_index(self.strategy, &self.nodes, &available, self.rr_cursor);
         self.rr_cursor = (idx + 1) % n;
         self.last_selected = Some(idx);
         Some(idx)
@@ -208,35 +93,10 @@ impl SubscriptionGroup {
     }
 }
 
-/// 校验订阅组配置（复用 validation 的错误类型）
-pub fn validate_group(group: &SubscriptionGroup) -> Result<(), crate::validation::ValidationError> {
-    use crate::validation::ValidationError;
-    if group.name.trim().is_empty() {
-        return Err(ValidationError::EmptyGroupName);
-    }
-    if group.nodes.is_empty() {
-        return Err(ValidationError::EmptyNodeList {
-            group: group.name.clone(),
-        });
-    }
-    if group.max_latency_ms == 0 {
-        return Err(ValidationError::ZeroMaxLatency {
-            group: group.name.clone(),
-        });
-    }
-    for node in &group.nodes {
-        if node.name.trim().is_empty() {
-            return Err(ValidationError::EmptyNodeName {
-                group: group.name.clone(),
-            });
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::subscription::validate_group;
 
     fn nodes() -> Vec<SubNode> {
         vec![
