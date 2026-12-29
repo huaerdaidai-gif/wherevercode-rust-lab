@@ -257,6 +257,52 @@ camino = { workspace = true, optional = true }
         )
         self.assertTrue(any("optional" in f for f in self.failures(bindings=bindings)))
 
+    def test_workspace_root_dependency_tables_fail(self):
+        # External allowlist declarations belong only in
+        # [workspace.dependencies]. Moving either crate to a root package
+        # table (plain, dev, build, or target-specific) must fail even
+        # though the central declaration remains present.
+        tables = (
+            "dependencies",
+            "dev-dependencies",
+            "build-dependencies",
+            "target.'cfg(unix)'.dependencies",
+            "target.'cfg(unix)'.dev-dependencies",
+            "target.'cfg(unix)'.build-dependencies",
+        )
+        for name, version in (("uniffi", "0.28"), ("camino", "1")):
+            for table in tables:
+                with self.subTest(name=name, table=table):
+                    root = ROOT_MANIFEST + f'\n[{table}]\n{name} = "{version}"\n'
+                    failures = self.failures(root_manifest=root)
+                    self.assertTrue(
+                        any(
+                            name in f and "[workspace.dependencies]" in f
+                            for f in failures
+                        ),
+                        failures,
+                    )
+
+    def test_other_crate_external_dependencies_fail(self):
+        for name in ("uniffi", "camino"):
+            with self.subTest(name=name):
+                wc_a = WC_A_MANIFEST + f"""
+[dependencies]
+{name}.workspace = true
+"""
+                failures = self.failures(wc_a=wc_a)
+                self.assertTrue(
+                    any(name in f and "wc-bindings" in f for f in failures),
+                    failures,
+                )
+
+    def test_uniffi_explicit_non_optional_passes(self):
+        bindings = BINDINGS_MANIFEST.replace(
+            "uniffi.workspace = true",
+            "uniffi = { workspace = true, optional = false }",
+        )
+        self.assertEqual(self.failures(bindings=bindings), [])
+
 
 if __name__ == "__main__":
     unittest.main()
