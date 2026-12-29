@@ -202,7 +202,7 @@ fn state_wire_names_round_trip_and_mutations_are_rejected() {
             Err(error) => {
                 assert!(!canonical.contains(&candidate.as_str()));
                 // The error carries the offending input verbatim.
-                assert_eq!(error.input, candidate);
+                assert_eq!(error.input(), candidate);
             }
         }
     }
