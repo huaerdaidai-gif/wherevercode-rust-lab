@@ -80,7 +80,7 @@ fn validate_name(name: &str) -> Result<(), StorageError> {
 
 /// hex 解码（内部使用，输入来自我们自己编码的文件名）。
 fn decode_name(encoded: &str) -> Option<String> {
-    if encoded.len() % 2 != 0 {
+    if !encoded.len().is_multiple_of(2) {
         return None;
     }
     let bytes = encoded.as_bytes();
@@ -570,6 +570,125 @@ mod tests {
         assert_eq!(store.list_keys(ns).unwrap(), vec![key.to_string()]);
         store.delete(ns, key).unwrap();
         assert_eq!(store.get(ns, key).unwrap(), None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // ===== 覆盖补齐：125 字节命名空间成功用例 =====
+
+    /// 恰好 125 字节的命名空间与键同时使用必须成功（此前只有 125 字节
+    /// 键的成功用例，命名空间只有 126 字节拒绝用例）。上限按字节计，
+    /// 不是按字符计：多字节字符拼到恰好 125 字节同样合法，126 字节拒绝。
+    fn check_max_length_namespace_and_key<S: Store>(store: &S) {
+        let ns = "n".repeat(125);
+        let key = "k".repeat(125);
+        assert_eq!(ns.len(), 125);
+        assert_eq!(key.len(), 125);
+        store.put(&ns, &key, b"max".to_vec()).unwrap();
+        assert_eq!(store.get(&ns, &key).unwrap(), Some(b"max".to_vec()));
+        assert_eq!(store.list_keys(&ns).unwrap(), vec![key.clone()]);
+
+        // 仅末字节不同的另一个 125 字节命名空间与之隔离。
+        let other_ns = format!("{}m", "n".repeat(124));
+        assert_eq!(other_ns.len(), 125);
+        assert_eq!(store.get(&other_ns, &key).unwrap(), None);
+        store.put(&other_ns, &key, b"other".to_vec()).unwrap();
+        assert_eq!(store.get(&ns, &key).unwrap(), Some(b"max".to_vec()));
+        assert_eq!(store.get(&other_ns, &key).unwrap(), Some(b"other".to_vec()));
+
+        // 多字节边界：62 个 2 字节字符 + 1 个 ASCII = 125 字节，合法。
+        let ns_mb = format!("{}a", "\u{e9}".repeat(62));
+        let key_mb = format!("{}b", "\u{e9}".repeat(62));
+        assert_eq!(ns_mb.len(), 125);
+        assert_eq!(key_mb.len(), 125);
+        store.put(&ns_mb, &key_mb, b"mb".to_vec()).unwrap();
+        assert_eq!(store.get(&ns_mb, &key_mb).unwrap(), Some(b"mb".to_vec()));
+        assert_eq!(store.list_keys(&ns_mb).unwrap(), vec![key_mb.clone()]);
+
+        // 63 个 2 字节字符 = 126 字节，命名空间与键都必须拒绝。
+        let too_long_mb = "\u{e9}".repeat(63);
+        assert_eq!(too_long_mb.len(), 126);
+        assert!(matches!(
+            store.put(&too_long_mb, "key", b"x".to_vec()).unwrap_err(),
+            StorageError::KeyInvalid(_)
+        ));
+        assert!(matches!(
+            store.put("ns", &too_long_mb, b"x".to_vec()).unwrap_err(),
+            StorageError::KeyInvalid(_)
+        ));
+
+        // 最大长度命名空间下的删除同样可用且不影响隔离的命名空间。
+        store.delete(&ns, &key).unwrap();
+        assert_eq!(store.get(&ns, &key).unwrap(), None);
+        assert!(store.list_keys(&ns).unwrap().is_empty());
+        assert_eq!(store.get(&other_ns, &key).unwrap(), Some(b"other".to_vec()));
+    }
+
+    #[test]
+    fn max_length_namespace_and_key_memory() {
+        check_max_length_namespace_and_key(&MemoryStore::new());
+    }
+
+    #[test]
+    fn max_length_namespace_and_key_file() {
+        let dir = temp_dir(13);
+        let store = FileStore::new(&dir).unwrap();
+        check_max_length_namespace_and_key(&store);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // ===== 覆盖补齐：多键排序专测 =====
+
+    /// 多键以乱序插入，list_keys 必须按 String 字典序（字节序）返回，
+    /// 与插入顺序 / read_dir 遍历顺序无关；覆盖大小写、数字后缀
+    /// （a10 < a2，非自然排序）、标点与多字节键。
+    fn check_list_keys_multi_key_sorted<S: Store>(store: &S) {
+        let expected: Vec<String> = [
+            "A", "Z", "a", "a10", "a2", "alpha", "bravo", "charlie", "delta",
+            "key-1", "key_1", "z", "\u{952e}",
+        ]
+        .iter()
+        .map(|k| k.to_string())
+        .collect();
+        // 逆序插入，保证与期望顺序完全相反。
+        for key in expected.iter().rev() {
+            store.put("ns", key, key.as_bytes().to_vec()).unwrap();
+        }
+        // 其他命名空间的键不得串入。
+        store.put("other", "aaa", b"x".to_vec()).unwrap();
+        assert_eq!(store.list_keys("ns").unwrap(), expected);
+        assert_eq!(store.list_keys("other").unwrap(), vec!["aaa".to_string()]);
+
+        // 删除中间键后其余顺序不变；重插后恢复完整顺序。
+        store.delete("ns", "alpha").unwrap();
+        let without_alpha: Vec<String> = expected
+            .iter()
+            .filter(|k| k.as_str() != "alpha")
+            .cloned()
+            .collect();
+        assert_eq!(store.list_keys("ns").unwrap(), without_alpha);
+        store.put("ns", "alpha", b"alpha".to_vec()).unwrap();
+        assert_eq!(store.list_keys("ns").unwrap(), expected);
+    }
+
+    #[test]
+    fn list_keys_multi_key_sorted_memory() {
+        check_list_keys_multi_key_sorted(&MemoryStore::new());
+    }
+
+    #[test]
+    fn list_keys_multi_key_sorted_file() {
+        let dir = temp_dir(14);
+        {
+            let store = FileStore::new(&dir).unwrap();
+            check_list_keys_multi_key_sorted(&store);
+        }
+        // 重开后（read_dir 顺序任意）排序结果仍一致。
+        let store = FileStore::new(&dir).unwrap();
+        let keys = store.list_keys("ns").unwrap();
+        let mut sorted = keys.clone();
+        sorted.sort();
+        assert_eq!(keys, sorted);
+        assert_eq!(keys.len(), 13);
         let _ = fs::remove_dir_all(&dir);
     }
 }
