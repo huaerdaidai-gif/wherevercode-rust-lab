@@ -96,3 +96,11 @@ described in [docs/fuzz-property-perf.md](docs/fuzz-property-perf.md).
 - A module graduates only after tests, external review, owner approval.
 
 Apache-2.0
+
+## Documentation
+
+Architecture, API surface, migration/pullback plan and the full
+remaining-work checklist live in [`docs/`](docs/README.md).
+**Nothing is pulled back into the main repo until the checklist
+reaches 100%** — see `docs/migration-and-pullback.md`.
+Real-device verification: NOT_RUN. No package has been shipped.
