@@ -37,10 +37,10 @@ pub enum RuntimeError {
     /// The task-ledger generation counter reached `u64::MAX`;
     /// the mutation was not persisted and memory is unchanged.
     TaskLedgerGenerationExhausted,
-    /// A previous mutation wrote the backup slot but failed the
-    /// primary write, so disk is ahead of this instance's
-    /// memory. Further mutations are refused until the ledger
-    /// is reopened, instead of overwriting the recovered state.
+    /// A previous mutation's slot write failed ambiguously, so
+    /// disk may be ahead of this instance's memory. Further
+    /// mutations are refused until the ledger is reopened,
+    /// instead of overwriting the possibly-recovered state.
     TaskLedgerPoisoned,
     /// The dedup ledger already holds the maximum number of keys;
     /// a new key was refused before persisting, so memory and

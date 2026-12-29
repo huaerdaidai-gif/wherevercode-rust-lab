@@ -244,12 +244,17 @@ impl<S: Store> PersistentTaskService<S> {
             .checked_add(1)
             .ok_or(RuntimeError::TaskLedgerGenerationExhausted)?;
         let bytes = next.to_snapshot_bytes(generation);
-        self.store.put(NAMESPACE, BACKUP_KEY, bytes.clone())?;
+        // Either slot write failing is an ambiguous commit: the
+        // Store contract promises atomic visibility, not that an
+        // Err means nothing landed. Poison the instance on any
+        // slot failure so a later mutation cannot overwrite a
+        // possibly-landed newer snapshot from the stale
+        // baseline; reopen arbitrates by generation.
+        if let Err(error) = self.store.put(NAMESPACE, BACKUP_KEY, bytes.clone()) {
+            self.poisoned = true;
+            return Err(error.into());
+        }
         if let Err(error) = self.store.put(NAMESPACE, PRIMARY_KEY, bytes) {
-            // Backup holds the newer ledger while memory is
-            // still old: poison this instance so a later mutation
-            // cannot overwrite the recovered state from the
-            // stale baseline. Reopen arbitrates by generation.
             self.poisoned = true;
             return Err(error.into());
         }

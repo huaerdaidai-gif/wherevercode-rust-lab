@@ -334,3 +334,73 @@ fn file_store_restart_continues_claim_flow() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Store wrapper whose backup-slot put actually lands and then
+/// reports an error (ambiguous acknowledgement).
+struct AmbiguousBackupStore {
+    inner: SharedStore,
+    armed: Arc<AtomicBool>,
+}
+
+impl Store for AmbiguousBackupStore {
+    fn get(&self, namespace: &str, key: &str) -> Result<Option<Vec<u8>>, StorageError> {
+        self.inner.get(namespace, key)
+    }
+    fn put(&self, namespace: &str, key: &str, value: Vec<u8>) -> Result<(), StorageError> {
+        self.inner.put(namespace, key, value)?;
+        if key == "backup" && self.armed.load(Ordering::SeqCst) {
+            return Err(StorageError::Io(std::io::Error::other(
+                "injected ambiguous backup failure",
+            )));
+        }
+        Ok(())
+    }
+    fn delete(&self, namespace: &str, key: &str) -> Result<(), StorageError> {
+        self.inner.delete(namespace, key)
+    }
+    fn list_keys(&self, namespace: &str) -> Result<Vec<String>, StorageError> {
+        self.inner.list_keys(namespace)
+    }
+}
+
+#[test]
+fn ambiguous_backup_write_poisons_and_recovers_on_reopen() {
+    let inner = SharedStore::default();
+    let armed = Arc::new(AtomicBool::new(false));
+    let mut ledger = PersistentTaskService::open(AmbiguousBackupStore {
+        inner: inner.clone(),
+        armed: armed.clone(),
+    })
+    .unwrap();
+    ledger
+        .mutate(|s| {
+            s.register_agent("dev1").unwrap();
+            s.register_agent("rev1").unwrap();
+        })
+        .unwrap();
+
+    // Backup write lands but reports failure: the instance must
+    // poison itself rather than continue from the stale baseline.
+    armed.store(true, Ordering::SeqCst);
+    let failed = ledger.mutate(|s| s.start_task(start_req(), 100));
+    assert!(matches!(failed, Err(RuntimeError::Storage(_))));
+    assert!(ledger.needs_reopen());
+    assert!(ledger.service().list_all().is_empty());
+    let refused = ledger.mutate(|s| s.start_task(start_req(), 150));
+    assert!(matches!(refused, Err(RuntimeError::TaskLedgerPoisoned)));
+    drop(ledger);
+
+    // Reopen recovers the landed mutation exactly once; the
+    // idempotent retry dedupes instead of creating a second task.
+    armed.store(false, Ordering::SeqCst);
+    let mut reopened = PersistentTaskService::open(AmbiguousBackupStore { inner, armed }).unwrap();
+    assert!(reopened.recovered_from_backup());
+    assert_eq!(reopened.service().list_all().len(), 1);
+    let id = reopened.service().list_all()[0].task_id().to_string();
+    let retry = reopened
+        .mutate(|s| s.start_task(start_req(), 200))
+        .unwrap()
+        .unwrap();
+    assert_eq!(retry, id);
+    assert_eq!(reopened.service().list_all().len(), 1);
+}
