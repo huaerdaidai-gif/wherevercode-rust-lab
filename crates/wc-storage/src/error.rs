@@ -4,6 +4,7 @@ use std::io;
 
 /// 存储层错误类型。
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum StorageError {
     /// 键或命名空间不合法（空、含控制字符、含路径分隔符或过长）。
     KeyInvalid(String),

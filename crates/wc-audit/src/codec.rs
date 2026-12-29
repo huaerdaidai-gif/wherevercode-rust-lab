@@ -61,6 +61,7 @@ impl AuditLog {
 
 /// Why [`AuditLog::from_bytes`] rejected its input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DecodeError {
     BadMagic,
     Truncated,

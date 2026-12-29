@@ -3,10 +3,19 @@
 use crate::{Kind, State};
 
 /// Error returned by [`State::parse`] for a non-canonical state name.
-/// Carries the original input verbatim for diagnostics.
+/// Carries the original input verbatim for diagnostics; the field is
+/// private so only the parser can mint this error.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct StateParseError {
-    pub input: String,
+    pub(crate) input: String,
+}
+
+impl StateParseError {
+    /// The rejected input, verbatim.
+    pub fn input(&self) -> &str {
+        &self.input
+    }
 }
 
 impl std::fmt::Display for StateParseError {
@@ -19,6 +28,7 @@ impl std::error::Error for StateParseError {}
 
 /// Details of a rejected task state transition.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TransitionError {
     pub(crate) kind: Kind,
     pub(crate) from: State,

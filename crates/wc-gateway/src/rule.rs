@@ -3,7 +3,7 @@
 use crate::suffix::normalize_suffix;
 
 /// 规则命中后的动作
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuleAction {
     /// 直连
     Direct,
@@ -20,13 +20,14 @@ pub enum RuleSource {
     User,
 }
 
-/// 一条规则
+/// 一条规则。字段私有：只能经 [`Rule::new`] 构造，`suffix` 恒为
+/// 规范化形式（小写、无前导点、无首尾空白），外部无法用结构体
+/// 字面量绕过规范化、也无法事后改写。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rule {
-    /// 域名后缀，如 "google.com"
-    pub suffix: String,
-    pub action: RuleAction,
-    pub source: RuleSource,
+    pub(crate) suffix: String,
+    pub(crate) action: RuleAction,
+    pub(crate) source: RuleSource,
 }
 
 impl Rule {
@@ -36,5 +37,18 @@ impl Rule {
             action,
             source,
         }
+    }
+
+    /// 域名后缀，如 "google.com"（恒为规范化形式）
+    pub fn suffix(&self) -> &str {
+        &self.suffix
+    }
+
+    pub fn action(&self) -> RuleAction {
+        self.action
+    }
+
+    pub fn source(&self) -> RuleSource {
+        self.source
     }
 }

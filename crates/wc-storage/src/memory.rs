@@ -16,6 +16,16 @@ impl MemoryStore {
     }
 }
 
+impl std::fmt::Debug for MemoryStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Never dump stored values into logs: namespace count only.
+        let namespaces = self.map.lock().map(|m| m.len()).unwrap_or(0);
+        f.debug_struct("MemoryStore")
+            .field("namespaces", &namespaces)
+            .finish()
+    }
+}
+
 impl Store for MemoryStore {
     fn get(&self, namespace: &str, key: &str) -> Result<Option<Vec<u8>>, StorageError> {
         validate_name(namespace)?;
