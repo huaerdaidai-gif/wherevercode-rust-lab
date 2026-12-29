@@ -9,7 +9,8 @@ hand-written unsafe, `package` renames hiding behind an allowlisted key,
 explicit registry sources, workspace members escaping `crates/` (relative,
 in-repo-but-outside-crates, absolute, glob, or symlinked members hiding
 unsafe sources), escaping symlinked sources, manifest target paths leaving
-`crates/`, and `include!`/`#[path]` redirections) must fail. A clean member
+`crates/`, `include!`/`#[path]` redirections, and external dependency
+versions outside the audited boundary) must fail. A clean member
 nested deeper under `crates/` must still pass, and unsafe in its nested
 module tree must still be found.
 """
@@ -473,6 +474,94 @@ camino = { workspace = true, optional = true }
         root = ROOT_MANIFEST + '\n[package]\nname = "root-pkg"\n'
         failures = self.failures(root_manifest=root)
         self.assertTrue(any("root manifest" in f for f in failures), failures)
+
+
+    # -- external version boundary (review 883bbfbb P1) --
+
+    def test_external_wrong_and_wildcard_versions_fail(self):
+        for name, good, bad_versions in (
+            ("uniffi", 'uniffi = "0.28"', ("0.29", "*", ">=0.28", "0.28.0")),
+            ("camino", 'camino = "1"', ("2", "*", ">=1", "1.0")),
+        ):
+            for bad in bad_versions:
+                with self.subTest(name=name, bad=bad):
+                    root = ROOT_MANIFEST.replace(good, f'{name} = "{bad}"')
+                    failures = self.failures(root_manifest=root)
+                    self.assertTrue(
+                        any(name in f and "version" in f for f in failures),
+                        failures,
+                    )
+
+    def test_external_missing_or_nonstring_version_fails(self):
+        for name, good in (("uniffi", 'uniffi = "0.28"'), ("camino", 'camino = "1"')):
+            for spec in ("{}", "{ version = 1 }", "{ optional = true }"):
+                with self.subTest(name=name, spec=spec):
+                    root = ROOT_MANIFEST.replace(good, f"{name} = {spec}")
+                    failures = self.failures(root_manifest=root)
+                    self.assertTrue(
+                        any(name in f and "version" in f for f in failures),
+                        failures,
+                    )
+
+    def test_external_inline_table_exact_version_passes(self):
+        root = ROOT_MANIFEST.replace(
+            'uniffi = "0.28"', 'uniffi = { version = "0.28" }'
+        ).replace('camino = "1"', 'camino = { version = "1" }')
+        self.assertEqual(self.failures(root_manifest=root), [])
+
+    def test_external_central_extra_keys_fail(self):
+        for spec in (
+            'uniffi = { version = "0.28", features = ["x"] }',
+            'uniffi = { version = "0.28", optional = true }',
+            'camino = { version = "1", default-features = false }',
+        ):
+            with self.subTest(spec=spec):
+                name = spec.split(" ")[0]
+                good = 'uniffi = "0.28"' if name == "uniffi" else 'camino = "1"'
+                root = ROOT_MANIFEST.replace(good, spec)
+                failures = self.failures(root_manifest=root)
+                self.assertTrue(
+                    any(name in f and "extra keys" in f for f in failures),
+                    failures,
+                )
+
+    def test_external_member_version_or_features_fail(self):
+        for bindings in (
+            BINDINGS_MANIFEST.replace(
+                "uniffi.workspace = true",
+                'uniffi = { workspace = true, version = "0.29" }',
+            ),
+            BINDINGS_MANIFEST.replace(
+                "camino = { workspace = true, optional = true }",
+                'camino = { workspace = true, optional = true, '
+                'features = ["x"] }',
+            ),
+            BINDINGS_MANIFEST.replace("uniffi.workspace = true", 'uniffi = "0.28"'),
+        ):
+            with self.subTest(bindings=bindings):
+                failures = self.failures(bindings=bindings)
+                self.assertTrue(
+                    any("uniffi" in f or "camino" in f for f in failures),
+                    failures,
+                )
+
+    def test_bindgen_feature_widening_fails(self):
+        for bindings in (
+            BINDINGS_MANIFEST.replace(
+                'bindgen = ["uniffi/bindgen", "dep:camino"]',
+                'bindgen = ["uniffi/bindgen", "dep:camino", "uniffi/extra"]',
+            ),
+            BINDINGS_MANIFEST.replace(
+                'bindgen = ["uniffi/bindgen", "dep:camino"]',
+                'default = ["bindgen"]\nbindgen = ["uniffi/bindgen", "dep:camino"]',
+            ),
+        ):
+            with self.subTest(bindings=bindings):
+                failures = self.failures(bindings=bindings)
+                self.assertTrue(
+                    any("features must be exactly" in f for f in failures),
+                    failures,
+                )
 
 
 

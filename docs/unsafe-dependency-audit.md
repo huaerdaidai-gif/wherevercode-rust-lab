@@ -36,10 +36,13 @@ cases run in CI via `scripts/test_audit_unsafe_deps.py`.
   hand-written `extern "C"` or raw-pointer code in this workspace.
 - **Direct external dependencies: two.**
   - `uniffi` 0.28 — runtime dependency of `wc-bindings` only, declared
-    once in `[workspace.dependencies]` and referenced solely from the
+    once in `[workspace.dependencies]` with the version requirement
+    pinned to exactly `0.28` by the audit gate (wildcard/newer/missing
+    versions fail closed) and referenced solely from the
     plain `[dependencies]` table of `wc-bindings` (never dev, build, or
     target-specific tables; the audit gate enforces the category).
-  - `camino` 1 — optional, enabled only by the `bindgen` feature of
+  - `camino` 1 — optional, version requirement pinned to exactly `1`
+    by the audit gate, enabled only by the `bindgen` feature of
     `wc-bindings` for the `uniffi-bindgen` host binary, likewise only in
     the plain `[dependencies]` table. Default shell builds do not
     compile it into the shipped library.
