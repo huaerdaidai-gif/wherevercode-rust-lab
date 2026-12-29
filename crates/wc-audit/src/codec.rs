@@ -1,3 +1,5 @@
+use std::fmt;
+
 use crate::entry::AuditEntry;
 use crate::log::AuditLog;
 
@@ -66,6 +68,20 @@ pub enum DecodeError {
     InvalidUtf8,
 }
 
+impl fmt::Display for DecodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let message = match self {
+            Self::BadMagic => "bad audit log magic",
+            Self::Truncated => "truncated audit log",
+            Self::TrailingBytes => "trailing bytes after audit log",
+            Self::InvalidUtf8 => "invalid UTF-8 in audit log",
+        };
+        f.write_str(message)
+    }
+}
+
+impl std::error::Error for DecodeError {}
+
 struct Cursor<'a> {
     bytes: &'a [u8],
     pos: usize,
@@ -90,5 +106,20 @@ impl Cursor<'_> {
         let len = usize::try_from(len).map_err(|_| DecodeError::Truncated)?;
         let b = self.take(len)?;
         String::from_utf8(b.to_vec()).map_err(|_| DecodeError::InvalidUtf8)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DecodeError;
+
+    #[test]
+    fn decode_error_is_std_error_with_display() {
+        let err: Box<dyn std::error::Error> = Box::new(DecodeError::BadMagic);
+        assert_eq!(err.to_string(), "bad audit log magic");
+        assert_eq!(
+            DecodeError::TrailingBytes.to_string(),
+            "trailing bytes after audit log"
+        );
     }
 }
