@@ -155,7 +155,7 @@ impl TaskService {
         // Holder re-claim: renew lease only.
         if task.state == State::Claimed && task.claimed_by_id.as_deref() == Some(caller_id) {
             let task = self.task_mut(task_id)?;
-            task.lease_until = now + LEASE_SECONDS;
+            task.lease_until = now.saturating_add(LEASE_SECONDS);
             if let Some(a) = attempt_id {
                 task.attempt_id = Some(a.to_string());
             }
@@ -184,7 +184,7 @@ impl TaskService {
         let task = self.task_mut(task_id)?;
         task.state = next;
         task.claimed_by_id = Some(caller_id.to_string());
-        task.lease_until = now + LEASE_SECONDS;
+        task.lease_until = now.saturating_add(LEASE_SECONDS);
         if let Some(a) = attempt_id {
             task.attempt_id = Some(a.to_string());
         }
@@ -227,7 +227,7 @@ impl TaskService {
         };
         let _ = lease_until;
         let task = self.task_mut(task_id)?;
-        task.lease_until = now + LEASE_SECONDS;
+        task.lease_until = now.saturating_add(LEASE_SECONDS);
         task.bump(now);
         Ok(task.lease_until)
     }
@@ -251,7 +251,7 @@ impl TaskService {
         }
         let lease_until = {
             let task = self.task_mut(task_id)?;
-            task.lease_until = now + LEASE_SECONDS;
+            task.lease_until = now.saturating_add(LEASE_SECONDS);
             task.bump(now);
             task.lease_until
         };

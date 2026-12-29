@@ -208,7 +208,7 @@ impl TaskService {
                             parent.clear_lease();
                             if let Some(last) = parent_last_claimer {
                                 parent.reserved_for_id = Some(last);
-                                parent.reserved_until = now + LEASE_SECONDS;
+                                parent.reserved_until = now.saturating_add(LEASE_SECONDS);
                             }
                             parent.bump(now);
                         }

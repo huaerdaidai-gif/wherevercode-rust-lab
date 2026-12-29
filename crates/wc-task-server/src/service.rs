@@ -432,7 +432,7 @@ impl TaskService {
             task.assignee_id = a.to_string();
             task.clear_lease();
             task.reserved_for_id = Some(a.to_string());
-            task.reserved_until = now + LEASE_SECONDS;
+            task.reserved_until = now.saturating_add(LEASE_SECONDS);
             // Reassign starts a fresh idempotency namespace: bump the
             // epoch and drop every recorded action for this task so
             // the previous assignee's attempt_ids cannot replay.
