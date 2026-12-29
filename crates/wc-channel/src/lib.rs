@@ -3,12 +3,18 @@
 //! Pure types + validation for the zero-quota signaling semantics:
 //! [`MentionSignal`], [`WakeEvent`], [`Presence`], and the dedup key
 //! ([`DedupKey`]: channel_id + message_id + seat_id) with idempotency
-//! verdicts via [`DedupLedger`]. No network IO, no model calls.
+//! verdicts via [`DedupLedger`]. Ordering is expressed with
+//! [`ChannelSequence`]/[`SequenceTracker`] (per-channel monotonic
+//! sequence numbers, isolated across channels) and membership with
+//! [`MemberSet`] (join/leave plus mention-target validation). These
+//! are additive pure types: existing constructors and verdicts keep
+//! their semantics, and no IO, network, model call, or new
+//! dependency is introduced.
 //!
 //! All fields are private with read-only accessors; construction goes
 //! through validating constructors so invalid signals cannot exist.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 /// Maximum accepted length (bytes) for any identifier field.
@@ -35,6 +41,24 @@ pub enum SignalError {
     ZeroTimestamp(&'static str),
     /// A wake was requested for a seat the mention does not name.
     NotMentionTarget,
+    /// A channel sequence number was zero (unset).
+    ZeroSequence,
+    /// The same sequence number was observed twice in one channel.
+    DuplicateSequence { channel_id: String, seq: u64 },
+    /// A sequence number went backwards within one channel.
+    SequenceOutOfOrder {
+        channel_id: String,
+        last: u64,
+        got: u64,
+    },
+    /// A member set was constructed naming the same seat twice.
+    DuplicateMember(String),
+    /// A seat tried to join a member set it already belongs to.
+    AlreadyMember(String),
+    /// A seat tried to leave a member set it does not belong to.
+    NotMember(String),
+    /// A mention targets a seat outside the current member set.
+    TargetNotMember(String),
 }
 
 impl fmt::Display for SignalError {
@@ -55,6 +79,30 @@ impl fmt::Display for SignalError {
             SignalError::ZeroTimestamp(field) => write!(f, "{field} must not be zero"),
             SignalError::NotMentionTarget => {
                 write!(f, "seat is not a target of this mention")
+            }
+            SignalError::ZeroSequence => write!(f, "sequence must not be zero"),
+            SignalError::DuplicateSequence { channel_id, seq } => {
+                write!(f, "duplicate sequence {seq} in channel {channel_id}")
+            }
+            SignalError::SequenceOutOfOrder {
+                channel_id,
+                last,
+                got,
+            } => write!(
+                f,
+                "sequence {got} is out of order in channel {channel_id} (last {last})"
+            ),
+            SignalError::DuplicateMember(seat) => {
+                write!(f, "member set repeats seat {seat}")
+            }
+            SignalError::AlreadyMember(seat) => {
+                write!(f, "seat {seat} is already a member")
+            }
+            SignalError::NotMember(seat) => {
+                write!(f, "seat {seat} is not a member")
+            }
+            SignalError::TargetNotMember(seat) => {
+                write!(f, "mention target {seat} is not a channel member")
             }
         }
     }
@@ -280,7 +328,7 @@ impl WakeEvent {
         // The wake must be addressed to the seat its dedup key names,
         // otherwise idempotency would be tracked against the wrong seat.
         if event.dedup_key.seat_id() != event.seat_id {
-            return Err(SignalError::IdInvalidChars("dedup_key.seat_id"));
+            return Err(SignalError::NotMentionTarget);
         }
         Ok(event)
     }
@@ -380,6 +428,151 @@ impl Presence {
     }
 }
 
+/// One message's position in one channel's order. Sequence numbers
+/// are scoped per channel: the same `seq` in two channels is two
+/// unrelated positions, never a duplicate.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ChannelSequence {
+    channel_id: String,
+    seq: u64,
+}
+
+impl ChannelSequence {
+    pub fn new(channel_id: impl Into<String>, seq: u64) -> Result<Self, SignalError> {
+        let position = Self {
+            channel_id: channel_id.into(),
+            seq,
+        };
+        validate_id("channel_id", &position.channel_id)?;
+        if position.seq == 0 {
+            return Err(SignalError::ZeroSequence);
+        }
+        Ok(position)
+    }
+
+    pub fn channel_id(&self) -> &str {
+        &self.channel_id
+    }
+    pub fn seq(&self) -> u64 {
+        self.seq
+    }
+}
+
+/// Per-channel monotonic sequence tracker. Pure state, no IO.
+///
+/// Within one channel, accepted sequence numbers must strictly
+/// increase (gaps are allowed: a lost message must not wedge the
+/// channel). Re-observing the last number is
+/// [`SignalError::DuplicateSequence`]; going backwards is
+/// [`SignalError::SequenceOutOfOrder`]. A rejected observation never
+/// advances the tracker, so a replayed or reordered frame cannot
+/// poison later in-order frames. Channels are fully isolated.
+#[derive(Debug, Default)]
+pub struct SequenceTracker {
+    last_by_channel: HashMap<String, u64>,
+}
+
+impl SequenceTracker {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Observe one position; on success it becomes the channel's
+    /// last accepted sequence.
+    pub fn observe(&mut self, position: &ChannelSequence) -> Result<(), SignalError> {
+        if let Some(&last) = self.last_by_channel.get(position.channel_id()) {
+            if position.seq() == last {
+                return Err(SignalError::DuplicateSequence {
+                    channel_id: position.channel_id().to_owned(),
+                    seq: position.seq(),
+                });
+            }
+            if position.seq() < last {
+                return Err(SignalError::SequenceOutOfOrder {
+                    channel_id: position.channel_id().to_owned(),
+                    last,
+                    got: position.seq(),
+                });
+            }
+        }
+        self.last_by_channel
+            .insert(position.channel_id().to_owned(), position.seq());
+        Ok(())
+    }
+
+    /// Last accepted sequence in `channel_id`, if any.
+    pub fn last_seq(&self, channel_id: &str) -> Option<u64> {
+        self.last_by_channel.get(channel_id).copied()
+    }
+}
+
+/// The current member seats of one channel. Pure state, no IO;
+/// persistence/transport belong to the caller.
+///
+/// Joining twice, leaving while absent, and mentioning a seat that
+/// has left (or never joined) are distinct, specifically-typed
+/// failures so a stale member view fails closed instead of waking
+/// a seat that is no longer in the channel.
+#[derive(Debug, Default)]
+pub struct MemberSet {
+    members: HashSet<String>,
+}
+
+impl MemberSet {
+    /// Build from an initial roster. An empty roster is valid (a
+    /// channel everyone left); duplicate or invalid seats are not.
+    pub fn new(members: Vec<String>) -> Result<Self, SignalError> {
+        let mut set = Self::default();
+        for seat in members {
+            validate_id("seat_id", &seat)?;
+            if !set.members.insert(seat.clone()) {
+                return Err(SignalError::DuplicateMember(seat));
+            }
+        }
+        Ok(set)
+    }
+
+    pub fn join(&mut self, seat_id: &str) -> Result<(), SignalError> {
+        validate_id("seat_id", seat_id)?;
+        if !self.members.insert(seat_id.to_owned()) {
+            return Err(SignalError::AlreadyMember(seat_id.to_owned()));
+        }
+        Ok(())
+    }
+
+    pub fn leave(&mut self, seat_id: &str) -> Result<(), SignalError> {
+        validate_id("seat_id", seat_id)?;
+        if !self.members.remove(seat_id) {
+            return Err(SignalError::NotMember(seat_id.to_owned()));
+        }
+        Ok(())
+    }
+
+    pub fn contains(&self, seat_id: &str) -> bool {
+        self.members.contains(seat_id)
+    }
+
+    pub fn len(&self) -> usize {
+        self.members.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.members.is_empty()
+    }
+
+    /// Every target of `mention` must currently be a member. With
+    /// an empty member set every mention fails this check.
+    pub fn validate_mention(&self, mention: &MentionSignal) -> Result<(), SignalError> {
+        for target in mention.targets() {
+            if !self.members.contains(target) {
+                return Err(SignalError::TargetNotMember(target.clone()));
+            }
+        }
+        Ok(())
+    }
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -466,7 +659,10 @@ mod tests {
     #[test]
     fn wake_rejects_dedup_key_for_other_seat() {
         let key = DedupKey::new("chan-1", "msg-1", "muse3").unwrap();
-        assert!(WakeEvent::new("muse2", WakeReason::Mention, key, 1).is_err());
+        assert_eq!(
+            WakeEvent::new("muse2", WakeReason::Mention, key, 1),
+            Err(SignalError::NotMentionTarget)
+        );
     }
 
     #[test]
@@ -539,4 +735,289 @@ mod tests {
             Err(SignalError::ZeroTimestamp("issued_at_ms"))
         );
     }
+    fn seq(channel: &str, n: u64) -> ChannelSequence {
+        ChannelSequence::new(channel, n).unwrap()
+    }
+
+    #[test]
+    fn sequence_strictly_increasing_with_gap_accepted() {
+        let mut tracker = SequenceTracker::new();
+        assert_eq!(tracker.last_seq("chan-1"), None);
+        tracker.observe(&seq("chan-1", 1)).unwrap();
+        tracker.observe(&seq("chan-1", 2)).unwrap();
+        // A gap (lost message) must not wedge the channel.
+        tracker.observe(&seq("chan-1", 10)).unwrap();
+        assert_eq!(tracker.last_seq("chan-1"), Some(10));
+    }
+
+    #[test]
+    fn sequence_duplicate_rejected_and_tracker_not_advanced() {
+        let mut tracker = SequenceTracker::new();
+        tracker.observe(&seq("chan-1", 7)).unwrap();
+        assert_eq!(
+            tracker.observe(&seq("chan-1", 7)),
+            Err(SignalError::DuplicateSequence {
+                channel_id: "chan-1".to_owned(),
+                seq: 7,
+            })
+        );
+        assert_eq!(tracker.last_seq("chan-1"), Some(7));
+        // The next in-order frame still passes after the rejection.
+        tracker.observe(&seq("chan-1", 8)).unwrap();
+    }
+
+    #[test]
+    fn sequence_out_of_order_rejected_and_tracker_not_advanced() {
+        let mut tracker = SequenceTracker::new();
+        tracker.observe(&seq("chan-1", 7)).unwrap();
+        assert_eq!(
+            tracker.observe(&seq("chan-1", 3)),
+            Err(SignalError::SequenceOutOfOrder {
+                channel_id: "chan-1".to_owned(),
+                last: 7,
+                got: 3,
+            })
+        );
+        assert_eq!(tracker.last_seq("chan-1"), Some(7));
+        tracker.observe(&seq("chan-1", 8)).unwrap();
+    }
+
+    #[test]
+    fn sequence_isolated_across_channels() {
+        let mut tracker = SequenceTracker::new();
+        tracker.observe(&seq("chan-1", 100)).unwrap();
+        // Same number, and a much smaller number, in another channel
+        // are unrelated positions: neither duplicate nor out of order.
+        tracker.observe(&seq("chan-2", 100)).unwrap();
+        tracker.observe(&seq("chan-2", 101)).unwrap();
+        tracker.observe(&seq("chan-3", 1)).unwrap();
+        assert_eq!(tracker.last_seq("chan-1"), Some(100));
+        assert_eq!(tracker.last_seq("chan-2"), Some(101));
+        assert_eq!(tracker.last_seq("chan-3"), Some(1));
+    }
+
+    #[test]
+    fn sequence_zero_and_invalid_channel_rejected() {
+        assert_eq!(
+            ChannelSequence::new("chan-1", 0),
+            Err(SignalError::ZeroSequence)
+        );
+        assert_eq!(
+            ChannelSequence::new("", 1),
+            Err(SignalError::EmptyId("channel_id"))
+        );
+        assert_eq!(
+            ChannelSequence::new("chan 1", 1),
+            Err(SignalError::IdInvalidChars("channel_id"))
+        );
+    }
+
+    #[test]
+    fn dedup_key_fields_each_distinguish_deliveries() {
+        let base = DedupKey::new("chan-1", "msg-1", "muse2").unwrap();
+        let mut ledger = DedupLedger::new();
+        assert_eq!(ledger.offer(base.clone()), DedupVerdict::Fresh);
+        // Identical key again: duplicate.
+        assert_eq!(ledger.offer(base), DedupVerdict::Duplicate);
+        // Only the seat differs: a distinct delivery.
+        assert_eq!(
+            ledger.offer(DedupKey::new("chan-1", "msg-1", "muse3").unwrap()),
+            DedupVerdict::Fresh
+        );
+        // Only the message differs: a distinct delivery.
+        assert_eq!(
+            ledger.offer(DedupKey::new("chan-1", "msg-2", "muse2").unwrap()),
+            DedupVerdict::Fresh
+        );
+        // Only the channel differs: a distinct delivery.
+        assert_eq!(
+            ledger.offer(DedupKey::new("chan-2", "msg-1", "muse2").unwrap()),
+            DedupVerdict::Fresh
+        );
+        assert_eq!(ledger.len(), 4);
+    }
+
+    #[test]
+    fn dedup_ledger_reregistration_is_idempotent() {
+        let key = DedupKey::new("chan-1", "msg-1", "muse2").unwrap();
+        let mut ledger = DedupLedger::new();
+        assert!(ledger.is_empty());
+        assert!(!ledger.contains(&key));
+        assert_eq!(ledger.offer(key.clone()), DedupVerdict::Fresh);
+        for _ in 0..3 {
+            assert_eq!(ledger.offer(key.clone()), DedupVerdict::Duplicate);
+            assert_eq!(ledger.len(), 1);
+            assert!(ledger.contains(&key));
+        }
+    }
+
+    #[test]
+    fn dedup_key_boundary_and_invalid_chars_per_field() {
+        let at_limit = "x".repeat(MAX_ID_LEN);
+        assert!(DedupKey::new(at_limit.clone(), at_limit.clone(), at_limit).is_ok());
+        let over = "x".repeat(MAX_ID_LEN + 1);
+        assert_eq!(
+            DedupKey::new("c", over.clone(), "muse2"),
+            Err(SignalError::IdTooLong("message_id"))
+        );
+        assert_eq!(
+            DedupKey::new("c", "m", over),
+            Err(SignalError::IdTooLong("seat_id"))
+        );
+        // Whitespace and control characters, in each field.
+        assert_eq!(
+            DedupKey::new("c", "msg 1", "muse2"),
+            Err(SignalError::IdInvalidChars("message_id"))
+        );
+        assert_eq!(
+            DedupKey::new("c", "m", "muse\t2"),
+            Err(SignalError::IdInvalidChars("seat_id"))
+        );
+        assert_eq!(
+            DedupKey::new("c\u{7}", "m", "muse2"),
+            Err(SignalError::IdInvalidChars("channel_id"))
+        );
+        assert_eq!(
+            DedupKey::new("c", "", "muse2"),
+            Err(SignalError::EmptyId("message_id"))
+        );
+        assert_eq!(
+            DedupKey::new("c", "m", ""),
+            Err(SignalError::EmptyId("seat_id"))
+        );
+    }
+
+    #[test]
+    fn replay_same_wake_accepted_once_then_duplicate() {
+        let m = mention();
+        let wake = WakeEvent::from_mention(&m, "muse2", 1_700_000_000_100).unwrap();
+        let mut ledger = DedupLedger::new();
+        // First delivery fires; every replay of the same wake is a
+        // duplicate and leaves the ledger unchanged.
+        assert_eq!(
+            ledger.offer(wake.dedup_key().clone()),
+            DedupVerdict::Fresh
+        );
+        for _ in 0..3 {
+            assert_eq!(
+                ledger.offer(wake.dedup_key().clone()),
+                DedupVerdict::Duplicate
+            );
+            assert_eq!(ledger.len(), 1);
+        }
+    }
+
+    #[test]
+    fn replay_verdicts_independent_of_delivery_order() {
+        let keys: Vec<DedupKey> = ["muse2", "muse3"]
+            .iter()
+            .map(|seat| DedupKey::new("chan-1", "msg-1", *seat).unwrap())
+            .collect();
+        let mut forward = DedupLedger::new();
+        let mut reverse = DedupLedger::new();
+        for key in &keys {
+            assert_eq!(forward.offer(key.clone()), DedupVerdict::Fresh);
+        }
+        for key in keys.iter().rev() {
+            assert_eq!(reverse.offer(key.clone()), DedupVerdict::Fresh);
+        }
+        // Replaying the whole batch, in either order, is all
+        // duplicates and both ledgers end in the same state.
+        for key in keys.iter().rev() {
+            assert_eq!(forward.offer(key.clone()), DedupVerdict::Duplicate);
+        }
+        for key in &keys {
+            assert_eq!(reverse.offer(key.clone()), DedupVerdict::Duplicate);
+        }
+        assert_eq!(forward.len(), reverse.len());
+        for key in &keys {
+            assert!(forward.contains(key) && reverse.contains(key));
+        }
+    }
+
+    #[test]
+    fn member_join_leave_and_mention_validation_happy_path() {
+        let mut members =
+            MemberSet::new(vec!["muse".to_owned(), "muse2".to_owned()]).unwrap();
+        members.join("muse3").unwrap();
+        assert!(members.contains("muse3"));
+        assert_eq!(members.len(), 3);
+        members.validate_mention(&mention()).unwrap();
+        members.leave("muse3").unwrap();
+        assert!(!members.contains("muse3"));
+        // Rejoining after leaving is a fresh join, not an error.
+        members.join("muse3").unwrap();
+        members.validate_mention(&mention()).unwrap();
+    }
+
+    #[test]
+    fn member_duplicate_join_and_roster_rejected() {
+        assert_eq!(
+            MemberSet::new(vec!["muse2".to_owned(), "muse2".to_owned()]).unwrap_err(),
+            SignalError::DuplicateMember("muse2".to_owned())
+        );
+        let mut members = MemberSet::new(vec!["muse2".to_owned()]).unwrap();
+        assert_eq!(
+            members.join("muse2"),
+            Err(SignalError::AlreadyMember("muse2".to_owned()))
+        );
+        assert_eq!(members.len(), 1);
+    }
+
+    #[test]
+    fn member_leave_absent_and_invalid_seat_rejected() {
+        let mut members = MemberSet::new(vec!["muse2".to_owned()]).unwrap();
+        assert_eq!(
+            members.leave("muse3"),
+            Err(SignalError::NotMember("muse3".to_owned()))
+        );
+        assert_eq!(members.join(""), Err(SignalError::EmptyId("seat_id")));
+        assert_eq!(
+            members.join("muse 3"),
+            Err(SignalError::IdInvalidChars("seat_id"))
+        );
+        assert_eq!(
+            MemberSet::new(vec!["".to_owned()]).unwrap_err(),
+            SignalError::EmptyId("seat_id")
+        );
+        assert_eq!(members.len(), 1);
+    }
+
+    #[test]
+    fn mention_target_who_left_or_never_joined_rejected() {
+        // muse3 was a member when the mention was composed, then left.
+        let mut members = MemberSet::new(vec![
+            "muse".to_owned(),
+            "muse2".to_owned(),
+            "muse3".to_owned(),
+        ])
+        .unwrap();
+        members.leave("muse3").unwrap();
+        assert_eq!(
+            members.validate_mention(&mention()),
+            Err(SignalError::TargetNotMember("muse3".to_owned()))
+        );
+        // A target that never joined fails the same way.
+        let partial = MemberSet::new(vec!["muse2".to_owned()]).unwrap();
+        assert_eq!(
+            partial.validate_mention(&mention()),
+            Err(SignalError::TargetNotMember("muse3".to_owned()))
+        );
+    }
+
+    #[test]
+    fn mention_into_empty_member_set_rejected() {
+        let empty = MemberSet::new(vec![]).unwrap();
+        assert!(empty.is_empty());
+        assert_eq!(
+            empty.validate_mention(&mention()),
+            Err(SignalError::TargetNotMember("muse2".to_owned()))
+        );
+        let mut empty = empty;
+        assert_eq!(
+            empty.leave("muse2"),
+            Err(SignalError::NotMember("muse2".to_owned()))
+        );
+    }
+
 }
