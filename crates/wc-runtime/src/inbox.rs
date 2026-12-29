@@ -102,27 +102,33 @@ impl<S: Store> ChannelInbox<S> {
 
     /// Offer one dedup key. `Fresh` is returned only after the new
     /// ledger is persisted; if persisting fails the in-memory
-    /// insert is rolled back and the error returned, so the caller
-    /// may retry the offer. A new key beyond the stored record's
-    /// key limit is refused with [`RuntimeError::InboxFull`]
-    /// before anything is persisted (existing keys still return
-    /// `Duplicate` at the limit), so the ledger can never be
-    /// written in a state [`Self::open`] would reject.
+    /// insert is rolled back and the error returned, so a retry
+    /// can still be offered.
     ///
-    /// This is persistent deduplication, not end-to-end
-    /// exactly-once delivery: the dedup record and the caller's
-    /// actual dispatch are not one transaction. A crash after the
-    /// record persists but before the caller dispatches leaves the
-    /// key recorded, so a later offer reports `Duplicate` even
-    /// though the signal may never have been dispatched.
+    /// This is durable dedup, not end-to-end exactly-once
+    /// delivery: the dedup record and the caller's actual signal
+    /// dispatch are not one transaction. A crash after the record
+    /// persists but before the caller dispatches leaves the key
+    /// recorded, so after restart it reads `Duplicate` even
+    /// though the signal may never have been dispatched. Callers
+    /// needing exactly-once must layer a recoverable pending/ack
+    /// state machine on top.
+    ///
+    /// A new key at the ledger capacity is refused with
+    /// [`RuntimeError::InboxFull`] before anything is persisted
+    /// (the write cap matches the read cap in `decode_ledger`, so
+    /// a stored ledger always reopens); an existing key still
+    /// returns `Duplicate` at capacity.
     pub fn offer(&mut self, key: DedupKey) -> Result<DedupVerdict, RuntimeError> {
+        self.offer_capped(key, MAX_LEDGER_KEYS)
+    }
+
+    fn offer_capped(&mut self, key: DedupKey, limit: usize) -> Result<DedupVerdict, RuntimeError> {
         if self.ledger.contains(&key) {
             return Ok(DedupVerdict::Duplicate);
         }
-        if self.keys.len() >= MAX_LEDGER_KEYS {
-            return Err(RuntimeError::InboxFull {
-                limit: MAX_LEDGER_KEYS,
-            });
+        if self.keys.len() >= limit {
+            return Err(RuntimeError::InboxFull { limit });
         }
         let tuple = (
             key.channel_id().to_owned(),
@@ -160,5 +166,49 @@ impl<S: Store> std::fmt::Debug for ChannelInbox<S> {
         f.debug_struct("ChannelInbox")
             .field("keys", &self.keys.len())
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wc_storage::MemoryStore;
+
+    fn key(message: &str) -> DedupKey {
+        DedupKey::new("c", message, "s").unwrap()
+    }
+
+    #[test]
+    fn capacity_boundary_last_fits_overflow_refused_reopens() {
+        // Same code path as offer() with the production cap; a
+        // small limit keeps the boundary test fast. decode_ledger
+        // rejects count > MAX_LEDGER_KEYS and offer() caps at the
+        // same constant, so write and read caps cannot diverge.
+        let mut inbox = ChannelInbox::open(MemoryStore::new()).unwrap();
+        assert_eq!(
+            inbox.offer_capped(key("m0"), 2).unwrap(),
+            DedupVerdict::Fresh
+        );
+        // Last key inside the cap fills the ledger and reopens.
+        assert_eq!(
+            inbox.offer_capped(key("m1"), 2).unwrap(),
+            DedupVerdict::Fresh
+        );
+        assert_eq!(inbox.len(), 2);
+        let mut inbox = ChannelInbox::open(inbox.into_store()).unwrap();
+        assert_eq!(inbox.len(), 2);
+        // At capacity: existing is Duplicate, new is refused
+        // before persisting, ledger unchanged and still reopens.
+        assert_eq!(
+            inbox.offer_capped(key("m0"), 2).unwrap(),
+            DedupVerdict::Duplicate
+        );
+        match inbox.offer_capped(key("overflow"), 2) {
+            Err(RuntimeError::InboxFull { limit }) => assert_eq!(limit, 2),
+            other => panic!("expected InboxFull, got {other:?}"),
+        }
+        assert_eq!(inbox.len(), 2);
+        let inbox = ChannelInbox::open(inbox.into_store()).unwrap();
+        assert_eq!(inbox.len(), 2);
     }
 }
