@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "Real IO runtime: frame streams with resync, persistent audit recovery, persistent channel dedup"
+description = "Real IO runtime: frame streams with resync, persistent audit and task-ledger recovery, persistent channel dedup"
 publish = false
 
 [dependencies]
@@ -12,6 +12,8 @@ wc-audit = { path = "../wc-audit" }
 wc-channel = { path = "../wc-channel" }
 wc-protocol = { path = "../wc-protocol" }
 wc-storage = { path = "../wc-storage" }
+wc-task-server = { path = "../wc-task-server" }
 
 [lints]
 workspace = true
+

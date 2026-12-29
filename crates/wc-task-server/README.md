@@ -3,7 +3,7 @@
 任务派单 / 领单 / 审查流转服务层：类型与校验、租约与幂等键、字段私有化。
 
 - 依赖 `wc-task-core` 状态机（`contracts/transitions.json` 为单一事实源），不重复定义状态迁移。
-- 纯类型 + 内存服务层，无网络 IO、无持久化、无模型调用；宿主（MCP 服务端 / 桌面主机）负责传输与落库。
+- 纯类型 + 内存服务层，无网络 IO、无模型调用；宿主（MCP 服务端 / 桌面主机）负责传输，落库走本 crate 的 `WCT1` 整台账快照编解码（`to_snapshot_bytes` / `from_snapshot_bytes`，版本化 + 校验和 + 不变式严格解码，租约/fencing epoch/双幂等索引重启后完整恢复），`wc-runtime` 的 `PersistentTaskService` 提供双槽崩溃恢复。
 - 时间以调用方传入的墙钟秒（`now`）为准，租约比较为 `lease_until < now`，无额外宽限常量（与契约 §4.1 一致）。
 - 错误模型 `{status, code, message}`：404 不存在/不可见、409 状态/ fencing / 幂等冲突、422 证据不足、403 越权删除。
 
@@ -27,3 +27,4 @@ cargo clippy -p wc-task-server --all-targets -- -D warnings
 ```
 
 License: Apache-2.0
+

@@ -57,16 +57,16 @@ does not start.
 | Crate | What | Dependencies |
 |---|---|---|
 | `wc-task-core` | Task state machine per `contracts/transitions.json`: pure transition table and validation, no IO | none |
-| `wc-task-server` | Task dispatch / claim / review service layer: lease, fencing and idempotency over the state machine, in-memory only | `wc-task-core` |
+| `wc-task-server` | Task dispatch / claim / review service layer: lease, fencing and idempotency over the state machine, plus the versioned `WCT1` whole-ledger snapshot codec (strict invariant-checked decode) | `wc-task-core` |
 | `wc-channel` | Channel realtime signaling types: mention/wake/presence, dedup keys, sequence and membership validation, no IO | none |
 | `wc-audit` | Append-only audit log hash chain: pure types, verification and checkpoints, no IO | none |
 | `wc-hand` | Device-execution decision core: command validation, approval gate and emergency-stop latch, no device IO | `wc-audit` |
 | `wc-storage` | Local storage abstraction: `Store` trait with in-memory and atomic file implementations, plus versioned-envelope migration/rollback for legacy raw values | none |
 | `wc-gateway` | Outbound gateway rule engine: routing decisions, subscription node selection/failover and config validation, no network IO | none |
 | `wc-protocol` | Agent wire protocol: framed messages (magic + version + type + length + payload) with CRC32 integrity | none |
-| `wc-runtime` | Real-IO runtime: frame streams with corrupt-byte resync, persistent audit with backup-slot recovery, persistent channel dedup, `WCM1` mention golden layout | `wc-protocol`, `wc-audit`, `wc-channel`, `wc-storage` |
+| `wc-runtime` | Real-IO runtime: frame streams with corrupt-byte resync, persistent audit with backup-slot recovery, persistent task ledger (`WCT1` snapshots, generation-arbitrated two slots, diverged writers fail closed), persistent channel dedup, `WCM1` mention golden layout | `wc-protocol`, `wc-audit`, `wc-channel`, `wc-storage`, `wc-task-server` |
 | `wc-bench` | Std-only performance benchmarks for the hot paths above (protocol framing/CRC32, audit append/verify, task transition, memory storage, channel dedup, gateway decide); `cargo run --release -p wc-bench` | workspace crates only |
-| `wc-fuzz` | Std-only mutational fuzz harness for every byte parser (protocol frame, `WCA1` audit, `WCS1` envelope, `WCM1` mention, frame-stream resync): corpus pool, dictionary/splice mutations, outcome-class feedback, crash artifacts replayed as regression seeds; deterministic per seed, not coverage-guided libFuzzer | workspace crates only |
+| `wc-fuzz` | Std-only mutational fuzz harness for every byte parser (protocol frame, `WCA1` audit, `WCS1` envelope, `WCM1` mention, frame-stream resync, `WCT1` task snapshot): corpus pool, dictionary/splice mutations, outcome-class feedback, crash artifacts replayed as regression seeds; deterministic per seed, not coverage-guided libFuzzer | workspace crates only |
 | `wc-bindings` | UniFFI FFI boundary for the Android and iOS shells: task state, stable error codes and handle lifecycle | `uniffi` 0.28, `wc-task-core`; `camino` 1 bindgen-only (optional) |
 
 Workspace conventions: shared `version` / `edition` / `license` /
@@ -123,3 +123,4 @@ remaining-work checklist live in [`docs/`](docs/README.md).
 **Nothing is pulled back into the main repo until the checklist
 reaches 100%** — see `docs/migration-and-pullback.md`.
 Real-device verification: NOT_RUN. No package has been shipped.
+

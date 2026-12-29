@@ -4,6 +4,7 @@ use std::io;
 use wc_audit::DecodeError;
 use wc_channel::SignalError;
 use wc_storage::StorageError;
+use wc_task_server::SnapshotError;
 
 /// Failures of the real-IO runtime layer.
 #[derive(Debug)]
@@ -26,6 +27,16 @@ pub enum RuntimeError {
     CorruptAudit { primary: String, backup: String },
     /// Stored inbox bytes did not parse. Nothing was overwritten.
     CorruptInbox(&'static str),
+    /// The single stored task-ledger snapshot did not parse.
+    /// Nothing was overwritten.
+    TaskSnapshot(SnapshotError),
+    /// Both task-ledger slots are present but neither is usable,
+    /// or both hold different ledgers at the same generation
+    /// (diverged writers). Nothing was overwritten.
+    CorruptTaskLedger { primary: String, backup: String },
+    /// The task-ledger generation counter reached `u64::MAX`;
+    /// the mutation was not persisted and memory is unchanged.
+    TaskLedgerGenerationExhausted,
     /// The dedup ledger already holds the maximum number of keys;
     /// a new key was refused before persisting, so memory and
     /// disk are unchanged and the stored ledger still reopens.
@@ -51,6 +62,14 @@ impl fmt::Display for RuntimeError {
                 )
             }
             Self::CorruptInbox(why) => write!(f, "corrupt inbox: {why}"),
+            Self::TaskSnapshot(e) => write!(f, "task ledger snapshot error: {e}"),
+            Self::CorruptTaskLedger { primary, backup } => {
+                write!(
+                    f,
+                    "task ledger corrupt in both slots (primary: {primary}; backup: {backup})"
+                )
+            }
+            Self::TaskLedgerGenerationExhausted => f.write_str("task ledger generation exhausted"),
             Self::InboxFull { limit } => {
                 write!(f, "dedup ledger full at {limit} keys; new key refused")
             }
@@ -73,6 +92,7 @@ impl std::error::Error for RuntimeError {
             Self::Storage(e) => Some(e),
             Self::AuditDecode(e) => Some(e),
             Self::Signal(e) => Some(e),
+            Self::TaskSnapshot(e) => Some(e),
             _ => None,
         }
     }

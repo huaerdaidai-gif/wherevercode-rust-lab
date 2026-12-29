@@ -3,7 +3,8 @@
 Std-only mutational fuzz harness for every byte parser in the
 workspace: `wc-protocol` frames, the `wc-audit` `WCA1` log, the
 `wc-storage` `WCS1` envelope, the `wc-runtime` `WCM1` mention
-layout, and the `wc-runtime` frame-stream resync reader.
+layout, the `wc-runtime` frame-stream resync reader, and the
+`wc-task-server` `WCT1` whole-ledger snapshot.
 
 It keeps a corpus pool (encoder-produced seeds, hand-shaped
 corrupt variants, plus any regression files), mutates pool
@@ -23,3 +24,4 @@ needs nightly plus a new dependency tree the audit gate
 forbids); feedback is outcome-class novelty. Runs are
 deterministic per seed, so CI replays the same mutants on
 Linux, macOS and Windows. Real-device verification NOT_RUN.
+

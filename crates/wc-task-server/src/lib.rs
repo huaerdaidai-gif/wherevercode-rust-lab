@@ -2,9 +2,12 @@
 //!
 //! Pure service-layer types + validation + an in-memory ledger, built on
 //! top of [`wc_task_core`] (the shared state machine pinned by
-//! `contracts/transitions.json`). No network IO, no persistence, no model
-//! calls: a host (MCP server / desktop host) maps its own transport and
-//! storage onto [`TaskService`].
+//! `contracts/transitions.json`). No network IO and no model calls: a
+//! host (MCP server / desktop host) maps its own transport onto
+//! [`TaskService`] and persists the ledger through the versioned
+//! `WCT1` snapshot codec ([`TaskService::to_snapshot_bytes`] /
+//! [`TaskService::from_snapshot_bytes`]), which restores leases,
+//! fencing epochs and both idempotency indexes after a restart.
 //!
 //! Scope (per `contracts/spec.md` v1):
 //! - dispatch: `start_task` with channel-scoped idempotency;
@@ -29,14 +32,17 @@
 mod lease;
 mod review;
 mod service;
+mod snapshot;
 #[cfg(test)]
 mod test_support;
 mod types;
 
 pub use service::TaskService;
+pub use snapshot::{SnapshotError, SNAPSHOT_MAGIC};
 pub use types::{
     state_label, ActionKey, AttachPage, DispatchKey, Evidence, Fence, Result, StartTask, TaskError,
     TaskEvent, TaskRecord, UpdateTask, Verdict, DEFAULT_MAX_ROUNDS, LEASE_SECONDS,
     MAX_DELIVERY_BYTES, MAX_DELIVERY_PAGES, MAX_GOAL_CHARS, MAX_IDEMPOTENCY_KEY_CHARS, MAX_ID_LEN,
     MAX_PAGE_CHARS, MAX_PROGRESS_CHARS, MAX_SUMMARY_CHARS, MAX_TITLE_CHARS, PACK_TIMEOUT_SECONDS,
 };
+
