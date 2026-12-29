@@ -1,10 +1,14 @@
 //! Negative and boundary tests: frame boundaries, version negotiation,
 //! and exhaustive error-type coverage.
 
-use wc_protocol::{crc32, Error, Frame, MessageType, CRC_LEN, HEADER_LEN, MAGIC, MAX_PAYLOAD, VERSION};
+use wc_protocol::{
+    crc32, Error, Frame, MessageType, CRC_LEN, HEADER_LEN, MAGIC, MAX_PAYLOAD, VERSION,
+};
 
 fn valid_frame(payload: &[u8]) -> Vec<u8> {
-    Frame::new(MessageType::Task, payload.to_vec()).unwrap().encode()
+    Frame::new(MessageType::Task, payload.to_vec())
+        .unwrap()
+        .encode()
 }
 
 // ---------- Frame boundaries ----------
@@ -19,7 +23,8 @@ fn every_prefix_shorter_than_full_frame_is_incomplete() {
                 if cut < HEADER_LEN {
                     assert_eq!(needed, HEADER_LEN);
                 } else {
-                    let declared = u32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
+                    let declared =
+                        u32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
                     assert_eq!(needed, HEADER_LEN + declared + CRC_LEN);
                 }
             }
@@ -72,7 +77,10 @@ fn byte_at_a_time_stream_decode() {
 fn empty_input_is_incomplete_needing_header() {
     assert_eq!(
         Frame::decode(&[]),
-        Err(Error::Incomplete { needed: HEADER_LEN, have: 0 })
+        Err(Error::Incomplete {
+            needed: HEADER_LEN,
+            have: 0
+        })
     );
 }
 
@@ -85,7 +93,10 @@ fn trailing_garbage_after_frame_is_left_for_caller() {
     assert_eq!(consumed, n);
     assert_eq!(frame.payload(), b"ok");
     // Remaining bytes are not a valid frame.
-    assert!(matches!(Frame::decode(&bytes[n..]), Err(Error::BadMagic(_))));
+    assert!(matches!(
+        Frame::decode(&bytes[n..]),
+        Err(Error::BadMagic(_))
+    ));
 }
 
 #[test]
@@ -99,7 +110,8 @@ fn length_field_covers_all_boundary_edges() {
     // offset 7): the frame is long enough for the shorter declared
     // length, so decode reaches the CRC check and reports CrcMismatch.
     let mut tampered = valid_frame(b"12345");
-    let declared = u32::from_be_bytes([tampered[4], tampered[5], tampered[6], tampered[7]]) as usize;
+    let declared =
+        u32::from_be_bytes([tampered[4], tampered[5], tampered[6], tampered[7]]) as usize;
     tampered[7] = (declared - 1) as u8;
     assert!(matches!(
         Frame::decode(&tampered),
@@ -128,7 +140,11 @@ fn version_two_and_higher_rejected() {
         let n = bytes.len();
         let crc = crc32(&bytes[..n - CRC_LEN]);
         bytes[n - CRC_LEN..].copy_from_slice(&crc.to_be_bytes());
-        assert_eq!(Frame::decode(&bytes), Err(Error::UnsupportedVersion(v)), "version {v}");
+        assert_eq!(
+            Frame::decode(&bytes),
+            Err(Error::UnsupportedVersion(v)),
+            "version {v}"
+        );
     }
 }
 
@@ -199,7 +215,10 @@ fn crc_covers_header_and_payload_not_crc_itself() {
     // Flipping a header byte must invalidate the CRC too.
     let mut bad = bytes.clone();
     bad[3] ^= 0x01;
-    assert!(matches!(Frame::decode(&bad), Err(Error::CrcMismatch { .. })));
+    assert!(matches!(
+        Frame::decode(&bad),
+        Err(Error::CrcMismatch { .. })
+    ));
 }
 
 #[test]
@@ -210,7 +229,10 @@ fn error_display_and_clone_are_sane() {
         Error::UnsupportedVersion(7),
         Error::UnknownMessageType(9),
         Error::PayloadTooLarge(1),
-        Error::CrcMismatch { expected: 1, actual: 2 },
+        Error::CrcMismatch {
+            expected: 1,
+            actual: 2,
+        },
     ];
     for e in cases {
         let cloned = e.clone();
@@ -222,7 +244,11 @@ fn error_display_and_clone_are_sane() {
         "incomplete frame: need 8 bytes, have 3"
     );
     assert_eq!(
-        Error::CrcMismatch { expected: 0x1, actual: 0x2 }.to_string(),
+        Error::CrcMismatch {
+            expected: 0x1,
+            actual: 0x2
+        }
+        .to_string(),
         "crc mismatch: expected 0x00000001, got 0x00000002"
     );
 }

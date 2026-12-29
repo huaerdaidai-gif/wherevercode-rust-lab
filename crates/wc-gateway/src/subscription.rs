@@ -6,7 +6,6 @@
 //! - [`SubscriptionGroup`]：节点集合 + 策略 + 故障转移
 //! - [`HealthState`]：节点健康状态，用于故障转移决策
 
-
 /// 一个订阅节点
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubNode {
@@ -94,7 +93,12 @@ pub struct SubscriptionGroup {
 }
 
 impl SubscriptionGroup {
-    pub fn new(name: &str, nodes: Vec<SubNode>, strategy: SelectorStrategy, max_latency_ms: u32) -> Self {
+    pub fn new(
+        name: &str,
+        nodes: Vec<SubNode>,
+        strategy: SelectorStrategy,
+        max_latency_ms: u32,
+    ) -> Self {
         let n = nodes.len();
         SubscriptionGroup {
             name: name.trim().to_string(),
@@ -131,7 +135,10 @@ impl SubscriptionGroup {
                 .unwrap(),
             SelectorStrategy::RoundRobin => {
                 // 从游标开始找第一个可用位置
-                let pos = available.iter().position(|&i| i >= self.rr_cursor).unwrap_or(0);
+                let pos = available
+                    .iter()
+                    .position(|&i| i >= self.rr_cursor)
+                    .unwrap_or(0);
                 available[pos]
             }
         };
@@ -168,7 +175,10 @@ impl SubscriptionGroup {
                 .min_by_key(|&i| self.nodes[i].latency_ms.unwrap_or(u32::MAX))
                 .unwrap(),
             SelectorStrategy::RoundRobin => {
-                let pos = available.iter().position(|&i| i >= self.rr_cursor).unwrap_or(0);
+                let pos = available
+                    .iter()
+                    .position(|&i| i >= self.rr_cursor)
+                    .unwrap_or(0);
                 available[pos]
             }
         };

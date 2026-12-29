@@ -33,12 +33,21 @@ pub const MAX_TIMEOUT_MS: u64 = 120_000;
 /// What the hand is asked to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
-    Tap { x: u32, y: u32 },
-    InputText { text: String },
-    OpenApp { package: String },
+    Tap {
+        x: u32,
+        y: u32,
+    },
+    InputText {
+        text: String,
+    },
+    OpenApp {
+        package: String,
+    },
     Screenshot,
     /// A labelled control activation, e.g. a button by its text.
-    ActivateControl { label: String },
+    ActivateControl {
+        label: String,
+    },
 }
 
 /// How risky an action is in its target app.
@@ -320,7 +329,13 @@ impl HandEngine {
     pub fn reset_stop(&mut self, at_ms: i64, actor: &str) -> Result<(), HandError> {
         // Fail-closed: audit first; an audit failure keeps the
         // emergency stop latched, never releases it unrecorded.
-        self.record(at_ms, actor, "emergency_stop_reset", "hand", "latch cleared")?;
+        self.record(
+            at_ms,
+            actor,
+            "emergency_stop_reset",
+            "hand",
+            "latch cleared",
+        )?;
         self.stopped = false;
         Ok(())
     }
@@ -495,7 +510,10 @@ mod tests {
     #[test]
     fn emergency_stop_denies_everything_until_reset() {
         let mut engine = HandEngine::new();
-        let mut exec = MockExecutor { calls: 0, fail: false };
+        let mut exec = MockExecutor {
+            calls: 0,
+            fail: false,
+        };
         engine.emergency_stop(1000, "feng").expect("stop");
         let c = cmd(Target::own_app(), Risk::Normal, true);
         assert_eq!(
@@ -515,9 +533,15 @@ mod tests {
     #[test]
     fn invalid_commands_denied_and_never_executed() {
         let mut engine = HandEngine::new();
-        let mut exec = MockExecutor { calls: 0, fail: false };
+        let mut exec = MockExecutor {
+            calls: 0,
+            fail: false,
+        };
         let mut c = cmd(Target::own_app(), Risk::Normal, true);
-        c.action = Action::Tap { x: MAX_COORD + 1, y: 0 };
+        c.action = Action::Tap {
+            x: MAX_COORD + 1,
+            y: 0,
+        };
         assert_eq!(
             engine.submit(1000, &c, &mut exec),
             Ok(Outcome::Denied(DenyReason::InvalidCommand))
@@ -535,13 +559,24 @@ mod tests {
     #[test]
     fn executor_failure_surfaces_and_is_audited() {
         let mut engine = HandEngine::new();
-        let mut exec = MockExecutor { calls: 0, fail: true };
+        let mut exec = MockExecutor {
+            calls: 0,
+            fail: true,
+        };
         let c = cmd(Target::own_app(), Risk::Normal, true);
         assert_eq!(
             engine.submit(1000, &c, &mut exec),
             Err(HandError::ExecutorFailed("device offline".to_string()))
         );
-        assert_eq!(engine.audit().entries().iter().filter(|e| e.action() == "hand_failed").count(), 1);
+        assert_eq!(
+            engine
+                .audit()
+                .entries()
+                .iter()
+                .filter(|e| e.action() == "hand_failed")
+                .count(),
+            1
+        );
         assert!(engine.verify_audit());
     }
 
@@ -555,7 +590,10 @@ mod tests {
             Err(HandError::AuditFailed(_))
         ));
         assert!(engine.is_stopped());
-        let mut exec = MockExecutor { calls: 0, fail: false };
+        let mut exec = MockExecutor {
+            calls: 0,
+            fail: false,
+        };
         let c = cmd(Target::own_app(), Risk::Normal, true);
         assert_eq!(
             engine.submit(1002, &c, &mut exec),
@@ -581,7 +619,10 @@ mod tests {
         assert_eq!(decide(&own, false), Decision::Allow);
         // Unconfirmed cross-app launch never reaches the executor.
         let mut engine = HandEngine::new();
-        let mut exec = MockExecutor { calls: 0, fail: false };
+        let mut exec = MockExecutor {
+            calls: 0,
+            fail: false,
+        };
         let mut unconfirmed = cmd(other_app(), Risk::Normal, false);
         unconfirmed.action = Action::OpenApp {
             package: "com.example.other".to_string(),
@@ -605,7 +646,10 @@ mod tests {
         assert_eq!(decide(&c, false), Decision::NeedsConfirmation);
         // Unconfirmed cross-app launch never reaches the executor.
         let mut engine = HandEngine::new();
-        let mut exec = MockExecutor { calls: 0, fail: false };
+        let mut exec = MockExecutor {
+            calls: 0,
+            fail: false,
+        };
         assert_eq!(
             engine.submit(1000, &c, &mut exec),
             Ok(Outcome::NeedsConfirmation)
@@ -634,7 +678,10 @@ mod tests {
         };
         assert_eq!(decide(&mismatched, false), Decision::Allow);
         let mut engine2 = HandEngine::new();
-        let mut exec2 = MockExecutor { calls: 0, fail: false };
+        let mut exec2 = MockExecutor {
+            calls: 0,
+            fail: false,
+        };
         assert_eq!(
             engine2.submit(1002, &mismatched, &mut exec2),
             Ok(Outcome::Executed("done".to_string()))
@@ -659,7 +706,10 @@ mod tests {
         };
         assert_eq!(decide(&claimed, false), Decision::NeedsConfirmation);
         let mut engine = HandEngine::new();
-        let mut exec = MockExecutor { calls: 0, fail: false };
+        let mut exec = MockExecutor {
+            calls: 0,
+            fail: false,
+        };
         assert_eq!(
             engine.submit(1000, &claimed, &mut exec),
             Ok(Outcome::NeedsConfirmation)
@@ -696,7 +746,10 @@ mod tests {
         };
         assert_eq!(decide(&c, false), Decision::Allow);
         let mut engine = HandEngine::new();
-        let mut exec = MockExecutor { calls: 0, fail: false };
+        let mut exec = MockExecutor {
+            calls: 0,
+            fail: false,
+        };
         assert_eq!(
             engine.submit(1000, &c, &mut exec),
             Ok(Outcome::Executed("done".to_string()))
@@ -711,7 +764,10 @@ mod tests {
         };
         assert_eq!(decide(&reverse, false), Decision::NeedsConfirmation);
         let mut engine2 = HandEngine::new();
-        let mut exec2 = MockExecutor { calls: 0, fail: false };
+        let mut exec2 = MockExecutor {
+            calls: 0,
+            fail: false,
+        };
         assert_eq!(
             engine2.submit(1001, &reverse, &mut exec2),
             Ok(Outcome::NeedsConfirmation)

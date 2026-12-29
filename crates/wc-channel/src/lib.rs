@@ -572,7 +572,6 @@ impl MemberSet {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -894,10 +893,7 @@ mod tests {
         let mut ledger = DedupLedger::new();
         // First delivery fires; every replay of the same wake is a
         // duplicate and leaves the ledger unchanged.
-        assert_eq!(
-            ledger.offer(wake.dedup_key().clone()),
-            DedupVerdict::Fresh
-        );
+        assert_eq!(ledger.offer(wake.dedup_key().clone()), DedupVerdict::Fresh);
         for _ in 0..3 {
             assert_eq!(
                 ledger.offer(wake.dedup_key().clone()),
@@ -937,8 +933,7 @@ mod tests {
 
     #[test]
     fn member_join_leave_and_mention_validation_happy_path() {
-        let mut members =
-            MemberSet::new(vec!["muse".to_owned(), "muse2".to_owned()]).unwrap();
+        let mut members = MemberSet::new(vec!["muse".to_owned(), "muse2".to_owned()]).unwrap();
         members.join("muse3").unwrap();
         assert!(members.contains("muse3"));
         assert_eq!(members.len(), 3);
@@ -1019,5 +1014,4 @@ mod tests {
             Err(SignalError::NotMember("muse2".to_owned()))
         );
     }
-
 }

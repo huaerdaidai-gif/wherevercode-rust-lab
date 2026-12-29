@@ -255,11 +255,8 @@ mod tests {
     use super::*;
 
     fn temp_dir(tag: u32) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "wc-storage-test-{}-{}",
-            std::process::id(),
-            tag
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("wc-storage-test-{}-{}", std::process::id(), tag));
         let _ = fs::remove_dir_all(&dir);
         dir
     }
@@ -408,7 +405,11 @@ mod tests {
                 "namespace {:?} should be KeyInvalid",
                 k
             );
-            assert!(store.list_keys(k).is_err(), "list_keys should reject {:?}", k);
+            assert!(
+                store.list_keys(k).is_err(),
+                "list_keys should reject {:?}",
+                k
+            );
         }
         // 超长键（> MAX_NAME_LEN = 125）
         let too_long = "k".repeat(126);
@@ -457,7 +458,10 @@ mod tests {
         assert!(!ns_dir.join("6b.tmp").exists(), "no .tmp residue");
         // 覆盖写同样不留 .tmp。
         store.put("ns", "k", b"v2-longer-value".to_vec()).unwrap();
-        assert_eq!(store.get("ns", "k").unwrap(), Some(b"v2-longer-value".to_vec()));
+        assert_eq!(
+            store.get("ns", "k").unwrap(),
+            Some(b"v2-longer-value".to_vec())
+        );
         assert!(!ns_dir.join("6b.tmp").exists());
         // list_keys 不把 .tmp 当键。
         assert_eq!(store.list_keys("ns").unwrap(), vec!["k".to_string()]);
@@ -524,7 +528,10 @@ mod tests {
         store.put("ns2", "k", b"v2".to_vec()).unwrap();
         store.delete("ns1", "k").unwrap();
         // 文件确实被移除。
-        assert!(!dir.join("6e7331").join("6b").exists(), "hex(\"ns1\"); hex(\"k\")");
+        assert!(
+            !dir.join("6e7331").join("6b").exists(),
+            "hex(\"ns1\"); hex(\"k\")"
+        );
         store.delete("ns1", "k").unwrap(); // 幂等
         assert_eq!(store.get("ns1", "k").unwrap(), None);
         assert!(store.list_keys("ns1").unwrap().is_empty());

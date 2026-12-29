@@ -43,7 +43,9 @@ impl State {
     /// whitespace, NUL and non-ASCII bytes are all rejected, never trimmed
     /// or normalised.
     pub fn parse(s: &str) -> Result<State, StateParseError> {
-        State::from_str(s).ok_or_else(|| StateParseError { input: s.to_owned() })
+        State::from_str(s).ok_or_else(|| StateParseError {
+            input: s.to_owned(),
+        })
     }
 
     /// Parse a canonical wire name. Unknown names return `None`.

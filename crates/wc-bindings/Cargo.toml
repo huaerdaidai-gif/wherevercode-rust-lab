@@ -1,11 +1,16 @@
 [package]
 name = "wc-bindings"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
+description = "UniFFI FFI boundary for the Android and iOS shells: task state, stable error codes and handle lifecycle"
 
 [lib]
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-uniffi = "0.28"
+uniffi.workspace = true
+
+[lints]
+workspace = true

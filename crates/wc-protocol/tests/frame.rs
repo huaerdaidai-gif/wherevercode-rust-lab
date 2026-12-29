@@ -50,7 +50,10 @@ fn concatenated_frames_decode_sequentially() {
 #[test]
 fn truncated_frame_is_incomplete() {
     let bytes = Frame::new(MessageType::Task, vec![9; 10]).unwrap().encode();
-    assert!(matches!(Frame::decode(&bytes[..4]), Err(Error::Incomplete { .. })));
+    assert!(matches!(
+        Frame::decode(&bytes[..4]),
+        Err(Error::Incomplete { .. })
+    ));
     assert!(matches!(
         Frame::decode(&bytes[..bytes.len() - 1]),
         Err(Error::Incomplete { .. })
@@ -59,9 +62,14 @@ fn truncated_frame_is_incomplete() {
 
 #[test]
 fn corrupted_payload_fails_crc() {
-    let mut bytes = Frame::new(MessageType::Task, vec![1, 2, 3]).unwrap().encode();
+    let mut bytes = Frame::new(MessageType::Task, vec![1, 2, 3])
+        .unwrap()
+        .encode();
     bytes[9] ^= 0xFF;
-    assert!(matches!(Frame::decode(&bytes), Err(Error::CrcMismatch { .. })));
+    assert!(matches!(
+        Frame::decode(&bytes),
+        Err(Error::CrcMismatch { .. })
+    ));
 }
 
 #[test]
@@ -143,7 +151,14 @@ fn error_codes_and_incomplete_flag() {
     assert_eq!(Error::UnsupportedVersion(9).code(), 3);
     assert_eq!(Error::UnknownMessageType(9).code(), 4);
     assert_eq!(Error::PayloadTooLarge(9).code(), 5);
-    assert_eq!(Error::CrcMismatch { expected: 1, actual: 2 }.code(), 6);
+    assert_eq!(
+        Error::CrcMismatch {
+            expected: 1,
+            actual: 2
+        }
+        .code(),
+        6
+    );
     assert!(!Error::BadMagic(*b"XX").is_incomplete());
 }
 

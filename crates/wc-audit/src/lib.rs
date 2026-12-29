@@ -236,7 +236,6 @@ fn fnv1a64_update(mut hash: u64, bytes: &[u8]) -> u64 {
     hash
 }
 
-
 /// Why a checkpoint check failed: the chain itself is broken, or it does
 /// not end where the caller recorded it should (truncation / extension).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -349,7 +348,10 @@ struct Cursor<'a> {
 impl Cursor<'_> {
     fn take(&mut self, n: usize) -> Result<&[u8], DecodeError> {
         let end = self.pos.checked_add(n).ok_or(DecodeError::Truncated)?;
-        let slice = self.bytes.get(self.pos..end).ok_or(DecodeError::Truncated)?;
+        let slice = self
+            .bytes
+            .get(self.pos..end)
+            .ok_or(DecodeError::Truncated)?;
         self.pos = end;
         Ok(slice)
     }
@@ -506,7 +508,10 @@ mod tests {
         assert_eq!(truncated.verify(), Ok(()));
         assert_eq!(
             truncated.verify_checkpoint(len, head),
-            Err(CheckpointError::LengthMismatch { expected: 3, actual: 2 })
+            Err(CheckpointError::LengthMismatch {
+                expected: 3,
+                actual: 2
+            })
         );
         // Extended chain also fails.
         let mut extended = log.clone();
@@ -551,8 +556,7 @@ mod tests {
         // Insert forged entry with correct seq but wrong prev_hash.
         let forged = AuditEntry::from_parts(1, 5, "mallory", "arm", "", 12345, 67890);
         assert_eq!(
-            AuditLog::from_entries(vec![e[0].clone(), forged, e[1].clone(), e[2].clone()])
-                .verify(),
+            AuditLog::from_entries(vec![e[0].clone(), forged, e[1].clone(), e[2].clone()]).verify(),
             Err(1)
         );
     }
@@ -586,11 +590,17 @@ mod tests {
         // Trailing byte rejected.
         let mut extra = bytes.clone();
         extra.push(0);
-        assert_eq!(AuditLog::from_bytes(&extra), Err(DecodeError::TrailingBytes));
+        assert_eq!(
+            AuditLog::from_bytes(&extra),
+            Err(DecodeError::TrailingBytes)
+        );
         // Corrupted count rejected, not huge allocation.
         let mut bad_count = bytes.clone();
         bad_count[4..12].copy_from_slice(&u64::MAX.to_le_bytes());
-        assert_eq!(AuditLog::from_bytes(&bad_count), Err(DecodeError::Truncated));
+        assert_eq!(
+            AuditLog::from_bytes(&bad_count),
+            Err(DecodeError::Truncated)
+        );
     }
 
     #[test]

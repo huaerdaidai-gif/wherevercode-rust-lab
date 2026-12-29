@@ -3,5 +3,15 @@ resolver = "2"
 members = ["crates/wc-task-core", "crates/wc-storage", "crates/wc-gateway", "crates/wc-bindings", "crates/wc-audit", "crates/wc-hand", "crates/wc-channel", "crates/wc-protocol", "crates/wc-task-server"]
 
 [workspace.package]
+version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
+rust-version = "1.82"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.dependencies]
+wc-audit = { path = "crates/wc-audit" }
+wc-task-core = { path = "crates/wc-task-core" }
+uniffi = "0.28"

@@ -1337,8 +1337,7 @@ impl TaskService {
                 // the recorded success (that would leave it queued with
                 // no lease); fall through to the normal claim path so
                 // the same attempt_id re-claims and restores the lease.
-                if task.state == State::Claimed
-                    && task.claimed_by_id.as_deref() == Some(caller_id)
+                if task.state == State::Claimed && task.claimed_by_id.as_deref() == Some(caller_id)
                 {
                     if let Some(existing) = self.action_replay(key, caller_id)? {
                         return Ok(existing);
