@@ -80,6 +80,7 @@ audited allowlist (`uniffi`, bindgen-only `camino`) is added; see
 
 ```sh
 python3 scripts/audit-unsafe-deps.py
+python3 -m unittest discover -s scripts -p 'test_*.py'
 cargo fmt --all -- --check
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings

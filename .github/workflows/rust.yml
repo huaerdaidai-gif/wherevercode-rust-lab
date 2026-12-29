@@ -16,7 +16,9 @@ jobs:
       - uses: actions/checkout@v4
       - name: Unsafe and dependency audit
         if: matrix.os == 'ubuntu-latest'
-        run: python3 scripts/audit-unsafe-deps.py
+        run: |
+          python3 scripts/audit-unsafe-deps.py
+          python3 -m unittest discover -s scripts -p 'test_*.py'
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt

@@ -11,7 +11,13 @@ Every workspace manifest and every `.rs` file under `crates/` was checked
 for the unsafe lint, lint inheritance, direct dependencies, and the
 `unsafe` keyword. The same checks now run in CI on Ubuntu via
 `scripts/audit-unsafe-deps.py` (stdlib only, no new dependency), so a
-regression fails the build instead of relying on a one-off review.
+regression fails the build instead of relying on a one-off review. The
+gate enumerates every dependency table in every workspace manifest,
+including target-specific `[target.'cfg(...)'.dependencies]` tables, and
+verifies `wc-*` references against the real workspace member set (a
+`wc-*` name alone is not proof; the reference must resolve through
+`workspace = true` or a path to that member). Bypass fixtures for these
+cases run in CI via `scripts/test_audit_unsafe_deps.py`.
 
 ## Findings
 
