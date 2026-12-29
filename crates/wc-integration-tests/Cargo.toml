@@ -7,9 +7,6 @@ rust-version.workspace = true
 description = "Workspace-level cross-crate integration tests (tests only, no production semantics)"
 publish = false
 
-[lints]
-workspace = true
-
 [dev-dependencies]
 wc-audit = { path = "../wc-audit" }
 wc-bindings = { path = "../wc-bindings" }
@@ -19,3 +16,6 @@ wc-protocol = { path = "../wc-protocol" }
 wc-storage = { path = "../wc-storage" }
 wc-task-core = { path = "../wc-task-core" }
 wc-task-server = { path = "../wc-task-server" }
+
+[lints]
+workspace = true
