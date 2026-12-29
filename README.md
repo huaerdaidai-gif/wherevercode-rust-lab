@@ -44,7 +44,7 @@ The product repo stays untouched until a module proves itself here.
 | 2 | UniFFI bindings Android/iOS + async/lifecycle probe | both ends same results, package size measured | FFI surface + shell prep merged (`wc-bindings` staticlib/bindgen); real-device NOT_RUN |
 | 3 | Graduate core into main repo `core-rust/`, dual-run | differential tests vs old implementation | not started; crates stay in this lab until proven |
 | 4 | Rust Hand execution core | real device, screen-off, recovery, emergency stop | `wc-hand` decision core merged; real-device NOT_RUN |
-| 5 | Rust Server, module by module | API/DB compatibility, lossless migration + rollback | `wc-task-server` / `wc-channel` / `wc-audit` / `wc-storage` / `wc-gateway` / `wc-protocol` merged as pure layers; no deployment, real-device NOT_RUN |
+| 5 | Rust Server, module by module | API/DB compatibility, lossless migration + rollback | `wc-task-server` / `wc-channel` / `wc-audit` / `wc-storage` / `wc-gateway` / `wc-protocol` merged as pure layers, `wc-runtime` adds the real-IO layer above them; no deployment, real-device NOT_RUN |
 | 6 | Desktop shells (macOS/Windows/Linux) | one-command install | not started |
 
 Identity, permissions and crypto enter the core only after stages 1–2
@@ -64,6 +64,7 @@ does not start.
 | `wc-storage` | Local storage abstraction: `Store` trait with in-memory and atomic file implementations | none |
 | `wc-gateway` | Outbound gateway rule engine: routing decisions, subscription node selection/failover and config validation, no network IO | none |
 | `wc-protocol` | Agent wire protocol: framed messages (magic + version + type + length + payload) with CRC32 integrity | none |
+| `wc-runtime` | Real-IO runtime: frame streams with corrupt-byte resync, persistent audit with backup-slot recovery, persistent channel dedup, `WCM1` mention golden layout | `wc-protocol`, `wc-audit`, `wc-channel`, `wc-storage` |
 | `wc-bindings` | UniFFI FFI boundary for the Android and iOS shells: task state, stable error codes and handle lifecycle | `uniffi` 0.28, `wc-task-core` |
 
 Workspace conventions: shared `version` / `edition` / `license` /
