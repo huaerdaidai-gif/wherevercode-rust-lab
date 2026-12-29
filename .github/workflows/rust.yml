@@ -23,3 +23,9 @@ jobs:
       - run: cargo doc --workspace --no-deps
         env:
           RUSTDOCFLAGS: "-D warnings"
+      # Structural declaration check of the generated Kotlin/Swift
+      # bindings, including its mutation self-test. Ubuntu only: the
+      # script needs bash + python3, and one OS proves the surface;
+      # it does not compile the bindings in a real shell (NOT_RUN).
+      - if: runner.os == 'Linux'
+        run: bash crates/wc-bindings/scripts/check-bindings-consistency.sh --self-test

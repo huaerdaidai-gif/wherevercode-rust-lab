@@ -25,7 +25,9 @@
 //! before it crosses this boundary. The crate README carries the full
 //! per-crate matrix, the error-mapping table, and the memory/ownership
 //! contract; `scripts/check-bindings-consistency.sh` verifies the
-//! generated Kotlin/Swift bindings carry this whole surface.
+//! generated Kotlin/Swift bindings declare this whole surface
+//! (structural declaration check inside each type's block, with a
+//! mutation self-test; it does not compile the bindings).
 //!
 //! SPDX-License-Identifier: Apache-2.0
 

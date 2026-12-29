@@ -152,11 +152,28 @@ bash crates/wc-bindings/scripts/check-bindings-consistency.sh
 ```
 
 It regenerates Kotlin + Swift bindings from a host-built library and
-fails, naming each missing symbol, if any expected type, method or
-variant is absent from either language (comparison is case- and
-underscore-insensitive, because the generators rename `snake_case`).
-Add new exports to the script's symbol list in the same change that
-adds them to the Rust surface.
+fails, naming each missing declaration, if the exported surface is not
+declared in either language. The check is structural, not a text
+search: comments and string literals are stripped first, and each
+item must appear as a declaration inside its own type's block — every
+`CoreHandle` method in the generated interface/protocol, the
+`TaskSnapshot` record fields `kind: TaskKind` and `state: TaskState`
+with those exact types, every enum variant with its exact wire value,
+and every `BindingError` variant. A name that only survives in a
+comment, a string, or as part of a longer identifier does not count.
+Add new exports to the script's declaration tables in the same change
+that adds them to the Rust surface.
+
+```sh
+bash crates/wc-bindings/scripts/check-bindings-consistency.sh --self-test
+```
+
+The self-test proves the check can fail: it renames every checked
+declaration to a longer identifier, and separately wraps every
+checked declaration in a block comment, one at a time, and requires
+the check to reject each mutated copy. CI runs the self-test on
+Ubuntu. This still does not compile the generated bindings: real
+shell compile/link remains **NOT_RUN** (see Verification status).
 
 ## Shell integration (not yet done)
 
@@ -177,7 +194,13 @@ adds them to the Rust surface.
   `cargo test -p wc-bindings`.
 - Binding generation + consistency: `scripts/check-bindings-consistency.sh`
   regenerates Kotlin + Swift bindings from a host-built library and
-  asserts the full exported surface is present in both languages.
+  asserts the full exported surface is declared in both languages
+  (methods in the interface/protocol, `TaskSnapshot` fields with exact
+  types, enum variants with exact wire values, error variants;
+  comments/strings stripped, so comment-only or longer-identifier
+  mentions do not count). `--self-test` mutates every checked
+  declaration (rename to a longer identifier; wrap in a comment) and
+  requires each mutation to be rejected; CI runs it on Ubuntu.
 - Real shell compile/link: **NOT_RUN** — no Android/iOS shell build
   compiles or links this crate or the generated bindings yet.
 - On-device Android/iOS shell integration: **NOT_RUN** — no
