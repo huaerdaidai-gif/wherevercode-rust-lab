@@ -8,7 +8,7 @@
 //!
 //! SPDX-License-Identifier: Apache-2.0
 
-use wc_bindings::{BindingError, BindingErrorCode, CoreHandle, HandleState, TaskState};
+use wc_bindings::{BindingError, BindingErrorCode, CoreHandle, HandleState, TaskKind, TaskState};
 
 #[test]
 fn shell_lifecycle_smoke() {
@@ -18,13 +18,16 @@ fn shell_lifecycle_smoke() {
     assert_eq!(handle.is_closed(), Ok(false));
 
     let health = handle.health_check().expect("active handle");
-    assert!(health.contains("wc-bindings"), "unexpected health: {health}");
+    assert!(
+        health.contains("wc-bindings"),
+        "unexpected health: {health}"
+    );
 
-    for value in 0..=4 {
+    for value in 0..=10 {
         assert_eq!(handle.echo_task_state_checked(value), Ok(value));
     }
     assert_eq!(
-        handle.echo_task_state_checked(5),
+        handle.echo_task_state_checked(11),
         Err(BindingError::InvalidTaskState)
     );
 
@@ -48,6 +51,17 @@ fn wire_values_are_stable_for_shells() {
     assert_eq!(TaskState::Succeeded.to_i32(), 2);
     assert_eq!(TaskState::Failed.to_i32(), 3);
     assert_eq!(TaskState::Cancelled.to_i32(), 4);
+    // Core states appended after the legacy vocabulary, never renumbered.
+    assert_eq!(TaskState::Queued.to_i32(), 5);
+    assert_eq!(TaskState::Claimed.to_i32(), 6);
+    assert_eq!(TaskState::Reviewing.to_i32(), 7);
+    assert_eq!(TaskState::Approved.to_i32(), 8);
+    assert_eq!(TaskState::NeedsDecision.to_i32(), 9);
+    assert_eq!(TaskState::Done.to_i32(), 10);
+
+    assert_eq!(TaskKind::Work.to_i32(), 0);
+    assert_eq!(TaskKind::Review.to_i32(), 1);
+    assert_eq!(TaskKind::Pack.to_i32(), 2);
 
     assert_eq!(BindingErrorCode::Ok.to_i32(), 0);
     assert_eq!(BindingError::InvalidArgument.code_i32(), 1);
@@ -56,13 +70,14 @@ fn wire_values_are_stable_for_shells() {
     assert_eq!(BindingError::HandleClosed.code_i32(), 4);
     assert_eq!(BindingError::AlreadyClosed.code_i32(), 5);
     assert_eq!(BindingError::HandleIdExhausted.code_i32(), 6);
+    assert_eq!(BindingError::InvalidTransition.code_i32(), 7);
 
-    for value in 0..=6 {
+    for value in 0..=7 {
         let code = BindingErrorCode::from_i32(value).expect("valid error code");
         assert_eq!(code.to_i32(), value);
     }
     assert_eq!(
-        BindingErrorCode::from_i32(7),
+        BindingErrorCode::from_i32(8),
         Err(BindingError::InvalidArgument)
     );
 }
