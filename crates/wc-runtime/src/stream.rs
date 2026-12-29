@@ -46,17 +46,15 @@ impl<R: Read> FrameReader<R> {
     /// middle of a frame is [`RuntimeError::TruncatedFrame`]; an IO
     /// error keeps the buffered bytes so the call can be retried.
     ///
-    /// An incomplete frame at the buffer head is ambiguous while
-    /// the stream is open: it may be a genuine frame still arriving
-    /// in fragments (whose payload may itself contain frame-like
-    /// bytes), so the reader waits for more bytes instead of
-    /// resyncing into its payload. Once enough bytes arrive the
-    /// CRC decides: valid frames are returned, corrupt ones resync
-    /// past the next magic. At EOF the head frame can never
-    /// complete, so the reader then scans for a later complete
-    /// valid frame in the buffer and recovers it, skipping the
-    /// pseudo-header; only when no such frame exists is the
-    /// remainder reported as [`RuntimeError::TruncatedFrame`].
+    /// An incomplete header is ambiguous while the stream is open:
+    /// it may be a genuine large frame whose payload happens to
+    /// contain a complete frame, so the reader keeps waiting for
+    /// the declared bytes instead of guessing. At EOF that
+    /// ambiguity is gone — if the declared frame never completed
+    /// but a later offset holds a complete valid frame, the
+    /// incomplete prefix is treated as corrupt, skipped, and the
+    /// valid frame is returned. Only when no later complete frame
+    /// exists does EOF surface `TruncatedFrame`.
     pub fn next_frame(&mut self) -> Result<Option<Frame>, RuntimeError> {
         loop {
             if !self.buf.is_empty() {
@@ -67,16 +65,17 @@ impl<R: Read> FrameReader<R> {
                     }
                     Err(ProtocolError::Incomplete { needed, have }) => {
                         if self.eof {
-                            // The head frame can never complete now.
-                            // If a complete valid frame sits later in
-                            // the buffer (a pseudo-header declaring
-                            // more payload than ever arrived, followed
-                            // by a real frame), recover that frame
-                            // instead of swallowing it as truncation.
-                            if let Some(at) = find_valid_frame(&self.buf[1..]) {
-                                let drain = at + 1;
-                                self.skipped += drain as u64;
-                                self.buf.drain(..drain);
+                            // Deterministic EOF resync: a false
+                            // header declaring more bytes than ever
+                            // arrived must not swallow a complete
+                            // valid frame buffered after it. Scan
+                            // later magic offsets in order and take
+                            // the first that decodes as a whole
+                            // frame; incomplete or corrupt
+                            // candidates are passed over.
+                            if let Some(at) = find_complete_frame(&self.buf) {
+                                self.skipped += at as u64;
+                                self.buf.drain(..at);
                                 continue;
                             }
                             // A lone trailing magic byte or other
@@ -138,18 +137,15 @@ fn find_magic(bytes: &[u8]) -> Option<usize> {
     bytes.windows(2).position(|w| w == MAGIC)
 }
 
-/// Offset of the first complete valid frame in `bytes`, scanning
-/// successive magic positions. A candidate must decode in full
-/// (CRC included); incomplete or corrupt candidates are passed
-/// over so a false magic cannot hide a later real frame.
-fn find_valid_frame(bytes: &[u8]) -> Option<usize> {
-    let mut from = 0;
-    while let Some(at) = find_magic(&bytes[from..]) {
-        let pos = from + at;
-        if Frame::decode(&bytes[pos..]).is_ok() {
-            return Some(pos);
+/// First offset after 0 where a complete valid frame starts.
+fn find_complete_frame(bytes: &[u8]) -> Option<usize> {
+    let mut from = 1;
+    while let Some(rel) = find_magic(&bytes[from..]) {
+        let at = from + rel;
+        if Frame::decode(&bytes[at..]).is_ok() {
+            return Some(at);
         }
-        from = pos + 1;
+        from = at + 1;
     }
     None
 }

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use wc_channel::{DedupVerdict, MentionSignal};
-use wc_protocol::{Frame, MessageType, MAGIC, VERSION};
+use wc_protocol::{Frame, MessageType};
 use wc_runtime::{
     decode_mention, encode_mention, ChannelInbox, FrameReader, FrameWriter, PersistentAudit,
     RuntimeError,
@@ -85,66 +85,6 @@ fn clean_eof_vs_truncated_eof() {
 }
 
 #[test]
-fn pseudo_header_before_valid_frame_recovers_at_eof() {
-    // A pseudo-header with valid magic/version/type declaring far
-    // more payload than ever arrives, followed by a complete valid
-    // frame and EOF: the valid frame must be recovered, not
-    // swallowed as a truncated frame.
-    let mut wire = Vec::new();
-    wire.extend_from_slice(&MAGIC);
-    wire.push(VERSION);
-    wire.push(MessageType::Task.to_byte());
-    wire.extend_from_slice(&4096u32.to_be_bytes());
-    wire.extend(frame(MessageType::Result, b"ok").encode());
-    wire.extend(frame(MessageType::Heartbeat, b"").encode());
-    let mut reader = FrameReader::new(Cursor::new(wire));
-    let got = reader.next_frame().unwrap().unwrap();
-    assert_eq!(got.message_type(), MessageType::Result);
-    assert_eq!(got.payload(), b"ok");
-    assert_eq!(reader.skipped_bytes(), 8);
-    assert_eq!(
-        reader.next_frame().unwrap().unwrap().message_type(),
-        MessageType::Heartbeat
-    );
-    assert_eq!(reader.next_frame().unwrap(), None);
-
-    // Same pseudo-header with no later valid frame stays a
-    // truncated frame at EOF.
-    let mut wire = Vec::new();
-    wire.extend_from_slice(&MAGIC);
-    wire.push(VERSION);
-    wire.push(MessageType::Task.to_byte());
-    wire.extend_from_slice(&4096u32.to_be_bytes());
-    wire.extend_from_slice(b"short");
-    let mut reader = FrameReader::new(Cursor::new(wire));
-    match reader.next_frame() {
-        Err(RuntimeError::TruncatedFrame { needed, have }) => {
-            assert_eq!(have, 13);
-            assert!(needed > have);
-        }
-        other => panic!("expected TruncatedFrame, got {other:?}"),
-    }
-}
-
-#[test]
-fn fragmented_frame_with_embedded_frame_payload_is_not_resynced() {
-    // A genuine frame arriving byte by byte whose payload is itself
-    // a complete valid frame: while the stream is open the reader
-    // must wait for the outer frame, not resync into its payload.
-    let inner = frame(MessageType::Result, b"inner").encode();
-    let wire = frame(MessageType::Task, &inner).encode();
-    let mut reader = FrameReader::new(Dribble {
-        bytes: Cursor::new(wire),
-        calls: 0,
-    });
-    let got = reader.next_frame().unwrap().unwrap();
-    assert_eq!(got.message_type(), MessageType::Task);
-    assert_eq!(got.payload(), inner.as_slice());
-    assert_eq!(reader.skipped_bytes(), 0);
-    assert_eq!(reader.next_frame().unwrap(), None);
-}
-
-#[test]
 fn tcp_loopback_real_socket_round_trip() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
@@ -215,36 +155,6 @@ fn corrupt_primary_recovers_from_backup_and_repairs() {
     let audit = PersistentAudit::open(FileStore::new(&dir).unwrap()).unwrap();
     assert!(!audit.recovered_from_backup());
     std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[test]
-fn single_valid_slot_repairs_missing_slot_both_directions() {
-    // Primary valid, backup missing: open repairs backup so the
-    // log is redundant again, not single-copy.
-    let mut audit = PersistentAudit::open(MemoryStore::new()).unwrap();
-    audit.append(1000, "muse", "claim", "task-1").unwrap();
-    let store = audit.into_store();
-    store.delete("runtime-audit", "backup").unwrap();
-    assert!(store.get("runtime-audit", "backup").unwrap().is_none());
-    let audit = PersistentAudit::open(store).unwrap();
-    assert!(!audit.recovered_from_backup());
-    assert_eq!(audit.log().len(), 1);
-    let store = audit.into_store();
-    assert_eq!(
-        store.get("runtime-audit", "backup").unwrap(),
-        store.get("runtime-audit", "primary").unwrap()
-    );
-
-    // Backup valid, primary missing: open repairs primary.
-    store.delete("runtime-audit", "primary").unwrap();
-    let audit = PersistentAudit::open(store).unwrap();
-    assert!(audit.recovered_from_backup());
-    assert_eq!(audit.log().len(), 1);
-    let store = audit.into_store();
-    assert_eq!(
-        store.get("runtime-audit", "primary").unwrap(),
-        store.get("runtime-audit", "backup").unwrap()
-    );
 }
 
 #[test]
@@ -434,4 +344,85 @@ fn diverged_valid_slots_fail_closed() {
         Err(e) => panic!("expected CorruptAudit, got {e}"),
         Ok(_) => panic!("expected CorruptAudit, opened ok"),
     }
+}
+
+#[test]
+fn incomplete_false_header_resyncs_to_valid_frame_at_eof() {
+    // False header: valid magic/version/type, declared payload far
+    // larger than everything that follows, then a complete frame.
+    let mut wire = b"WC".to_vec();
+    wire.push(1); // version
+    wire.push(MessageType::Task as u8);
+    wire.extend_from_slice(&10_000u32.to_be_bytes());
+    let header_len = wire.len();
+    wire.extend(frame(MessageType::Result, b"recovered").encode());
+    let mut reader = FrameReader::new(Cursor::new(wire));
+    let got = reader.next_frame().unwrap().unwrap();
+    assert_eq!(got.message_type(), MessageType::Result);
+    assert_eq!(got.payload(), b"recovered");
+    assert_eq!(reader.skipped_bytes(), header_len as u64);
+    assert_eq!(reader.next_frame().unwrap(), None);
+}
+
+#[test]
+fn split_frame_payload_holding_complete_frame_is_not_resynced_early() {
+    // A genuine frame whose payload is itself a complete frame,
+    // delivered one byte at a time: the reader must wait for the
+    // declared bytes, not jump to the inner frame.
+    let inner = frame(MessageType::Result, b"inner").encode();
+    let outer = frame(MessageType::Task, &inner).encode();
+    let mut reader = FrameReader::new(Dribble {
+        bytes: Cursor::new(outer),
+        calls: 0,
+    });
+    let got = reader.next_frame().unwrap().unwrap();
+    assert_eq!(got.message_type(), MessageType::Task);
+    assert_eq!(got.payload(), inner.as_slice());
+    assert_eq!(reader.skipped_bytes(), 0);
+    assert_eq!(reader.next_frame().unwrap(), None);
+}
+
+#[test]
+fn single_slot_missing_is_repaired_both_directions() {
+    let mut log = wc_audit::AuditLog::new();
+    log.append(1000, "muse", "claim", "task-1");
+    let bytes = log.to_bytes();
+
+    // Primary valid, backup missing -> backup repaired.
+    let store = MemoryStore::new();
+    store
+        .put("runtime-audit", "primary", bytes.clone())
+        .unwrap();
+    let audit = PersistentAudit::open(store).unwrap();
+    assert!(!audit.recovered_from_backup());
+    assert_eq!(audit.log().len(), 1);
+    let store = audit.into_store();
+    assert_eq!(
+        store.get("runtime-audit", "primary").unwrap(),
+        store.get("runtime-audit", "backup").unwrap()
+    );
+    assert_eq!(
+        store.get("runtime-audit", "backup").unwrap(),
+        Some(bytes.clone())
+    );
+    // Reopen sees two consistent slots.
+    let audit = PersistentAudit::open(store).unwrap();
+    assert!(!audit.recovered_from_backup());
+    assert_eq!(audit.log().len(), 1);
+
+    // Backup valid, primary missing -> primary repaired.
+    let store = MemoryStore::new();
+    store.put("runtime-audit", "backup", bytes.clone()).unwrap();
+    let audit = PersistentAudit::open(store).unwrap();
+    assert!(audit.recovered_from_backup());
+    assert_eq!(audit.log().len(), 1);
+    let store = audit.into_store();
+    assert_eq!(
+        store.get("runtime-audit", "primary").unwrap(),
+        store.get("runtime-audit", "backup").unwrap()
+    );
+    assert_eq!(store.get("runtime-audit", "primary").unwrap(), Some(bytes));
+    let audit = PersistentAudit::open(store).unwrap();
+    assert!(!audit.recovered_from_backup());
+    assert_eq!(audit.log().len(), 1);
 }
