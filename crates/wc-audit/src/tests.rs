@@ -137,7 +137,10 @@ fn checkpoint_detects_truncation_and_extension() {
     assert_eq!(truncated.verify(), Ok(()));
     assert_eq!(
         truncated.verify_checkpoint(len, head),
-        Err(CheckpointError::LengthMismatch { expected: 3, actual: 2 })
+        Err(CheckpointError::LengthMismatch {
+            expected: 3,
+            actual: 2
+        })
     );
     // Extended chain also fails.
     let mut extended = log.clone();
@@ -182,8 +185,7 @@ fn reorder_duplicate_insert_delete_are_detected() {
     // Insert forged entry with correct seq but wrong prev_hash.
     let forged = AuditEntry::from_parts(1, 5, "mallory", "arm", "", 12345, 67890);
     assert_eq!(
-        AuditLog::from_entries(vec![e[0].clone(), forged, e[1].clone(), e[2].clone()])
-            .verify(),
+        AuditLog::from_entries(vec![e[0].clone(), forged, e[1].clone(), e[2].clone()]).verify(),
         Err(1)
     );
 }
@@ -217,11 +219,17 @@ fn from_bytes_rejects_garbage() {
     // Trailing byte rejected.
     let mut extra = bytes.clone();
     extra.push(0);
-    assert_eq!(AuditLog::from_bytes(&extra), Err(DecodeError::TrailingBytes));
+    assert_eq!(
+        AuditLog::from_bytes(&extra),
+        Err(DecodeError::TrailingBytes)
+    );
     // Corrupted count rejected, not huge allocation.
     let mut bad_count = bytes.clone();
     bad_count[4..12].copy_from_slice(&u64::MAX.to_le_bytes());
-    assert_eq!(AuditLog::from_bytes(&bad_count), Err(DecodeError::Truncated));
+    assert_eq!(
+        AuditLog::from_bytes(&bad_count),
+        Err(DecodeError::Truncated)
+    );
 }
 
 #[test]

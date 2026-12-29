@@ -50,7 +50,15 @@ fn parse_rejects_non_canonical_names_with_input() {
 #[test]
 fn transition_rejects_illegal_actions_without_panic() {
     let long = "a".repeat(4096);
-    for bad in ["", "unknown", "CLAIM_TASK", " claim_task", "claim_task\0", "领取", long.as_str()] {
+    for bad in [
+        "",
+        "unknown",
+        "CLAIM_TASK",
+        " claim_task",
+        "claim_task\0",
+        "领取",
+        long.as_str(),
+    ] {
         for kind in [Kind::Work, Kind::Review, Kind::Pack] {
             assert_eq!(transition(kind, Some(State::Queued), bad), None);
             assert_eq!(transition(kind, None, bad), None);

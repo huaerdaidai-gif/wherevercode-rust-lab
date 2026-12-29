@@ -1,8 +1,10 @@
 [package]
 name = "wc-bindings"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
+description = "UniFFI FFI boundary for the Android and iOS shells: task state, stable error codes and handle lifecycle"
 
 [lib]
 # cdylib: Android .so loaded by the Kotlin/JNA bindings.
@@ -22,6 +24,9 @@ path = "src/bin/uniffi-bindgen.rs"
 required-features = ["bindgen"]
 
 [dependencies]
-uniffi = "0.28"
-wc-task-core = { path = "../wc-task-core" }
+uniffi.workspace = true
+wc-task-core.workspace = true
 camino = { version = "1", optional = true }
+
+[lints]
+workspace = true

@@ -191,7 +191,11 @@ mod tests {
 
     #[test]
     fn user_rule_overrides_builtin() {
-        let users = vec![Rule::new("google.com", RuleAction::Direct, RuleSource::User)];
+        let users = vec![Rule::new(
+            "google.com",
+            RuleAction::Direct,
+            RuleSource::User,
+        )];
         let d = decide("mail.google.com", &cfg(), &users);
         assert_eq!(d.action, RuleAction::Direct);
         assert_eq!(d.matched_rule.as_deref(), Some("user rule: google.com"));
@@ -199,7 +203,11 @@ mod tests {
 
     #[test]
     fn user_reject_beats_builtin_foreign() {
-        let users = vec![Rule::new("github.com", RuleAction::Reject, RuleSource::User)];
+        let users = vec![Rule::new(
+            "github.com",
+            RuleAction::Reject,
+            RuleSource::User,
+        )];
         let d = decide("gist.github.com", &cfg(), &users);
         assert_eq!(d.action, RuleAction::Reject);
     }
@@ -213,7 +221,11 @@ mod tests {
 
     #[test]
     fn suffix_boundary_no_false_match() {
-        let users = vec![Rule::new("example.com", RuleAction::Reject, RuleSource::User)];
+        let users = vec![Rule::new(
+            "example.com",
+            RuleAction::Reject,
+            RuleSource::User,
+        )];
         let d = decide("badexample.com", &cfg(), &users);
         assert_eq!(d.matched_rule, None);
         assert_eq!(d.action, RuleAction::Direct);
@@ -221,9 +233,19 @@ mod tests {
 
     #[test]
     fn suffix_boundary_positive_match() {
-        let users = vec![Rule::new("example.com", RuleAction::Reject, RuleSource::User)];
-        assert_eq!(decide("www.example.com", &cfg(), &users).action, RuleAction::Reject);
-        assert_eq!(decide("example.com", &cfg(), &users).action, RuleAction::Reject);
+        let users = vec![Rule::new(
+            "example.com",
+            RuleAction::Reject,
+            RuleSource::User,
+        )];
+        assert_eq!(
+            decide("www.example.com", &cfg(), &users).action,
+            RuleAction::Reject
+        );
+        assert_eq!(
+            decide("example.com", &cfg(), &users).action,
+            RuleAction::Reject
+        );
     }
 
     #[test]
@@ -249,7 +271,10 @@ mod tests {
 
     #[test]
     fn foreign_node_disabled_falls_back() {
-        let c = GatewayConfig { foreign_node_enabled: false, ..GatewayConfig::default() };
+        let c = GatewayConfig {
+            foreign_node_enabled: false,
+            ..GatewayConfig::default()
+        };
         let d = decide("docs.google.com", &c, &[]);
         assert_eq!(d.action, RuleAction::Direct);
         assert_eq!(d.matched_rule, None);
@@ -259,7 +284,10 @@ mod tests {
     fn ad_block_disabled_skips_reject() {
         // 新预期：ad_block_disabled 时 ad.google.com 不再 Reject，
         // 落到下一优先级——内置国外域名 google.com，走 Node。
-        let c = GatewayConfig { ad_block_enabled: false, ..GatewayConfig::default() };
+        let c = GatewayConfig {
+            ad_block_enabled: false,
+            ..GatewayConfig::default()
+        };
         let d = decide("ad.google.com", &c, &[]);
         assert_eq!(d.action, RuleAction::Node);
         assert_eq!(d.matched_rule.as_deref(), Some("builtin foreign -> node"));
@@ -267,7 +295,11 @@ mod tests {
 
     #[test]
     fn reject_action_works_for_user_rule() {
-        let users = vec![Rule::new("example.com", RuleAction::Reject, RuleSource::User)];
+        let users = vec![Rule::new(
+            "example.com",
+            RuleAction::Reject,
+            RuleSource::User,
+        )];
         let d = decide("www.example.com", &cfg(), &users);
         assert_eq!(d.action, RuleAction::Reject);
         assert_eq!(d.matched_rule.as_deref(), Some("user rule: example.com"));
@@ -285,7 +317,10 @@ mod tests {
 
     #[test]
     fn cn_direct_disabled_falls_back() {
-        let c = GatewayConfig { cn_direct_enabled: false, ..GatewayConfig::default() };
+        let c = GatewayConfig {
+            cn_direct_enabled: false,
+            ..GatewayConfig::default()
+        };
         let d = decide("www.baidu.com", &c, &[]);
         assert_eq!(d.action, RuleAction::Direct);
         assert_eq!(d.matched_rule, None);
@@ -307,8 +342,14 @@ mod tests {
             action: RuleAction::Reject,
             source: RuleSource::User,
         }];
-        assert_eq!(decide("mail.google.com", &cfg(), &users).action, RuleAction::Reject);
-        assert_eq!(decide("google.com", &cfg(), &users).action, RuleAction::Reject);
+        assert_eq!(
+            decide("mail.google.com", &cfg(), &users).action,
+            RuleAction::Reject
+        );
+        assert_eq!(
+            decide("google.com", &cfg(), &users).action,
+            RuleAction::Reject
+        );
     }
 
     #[test]

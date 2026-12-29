@@ -41,11 +41,11 @@ The product repo stays untouched until a module proves itself here.
 |---|---|---|---|
 | 0 | Sandbox repo, license, CI | — | ✅ |
 | 1 | `wc-task-core` task state machine | contract fixtures, illegal transitions rejected | ✅ PR #1 |
-| 2 | UniFFI bindings Android/iOS + async/lifecycle probe | both ends same results, package size measured | next |
-| 3 | Graduate core into main repo `core-rust/`, dual-run | differential tests vs old implementation | |
-| 4 | Rust Hand execution core | real device, screen-off, recovery, emergency stop | |
-| 5 | Rust Server, module by module | API/DB compatibility, lossless migration + rollback | |
-| 6 | Desktop shells (macOS/Windows/Linux) | one-command install | |
+| 2 | UniFFI bindings Android/iOS + async/lifecycle probe | both ends same results, package size measured | FFI surface + shell prep merged (`wc-bindings` staticlib/bindgen); real-device NOT_RUN |
+| 3 | Graduate core into main repo `core-rust/`, dual-run | differential tests vs old implementation | not started; crates stay in this lab until proven |
+| 4 | Rust Hand execution core | real device, screen-off, recovery, emergency stop | `wc-hand` decision core merged; real-device NOT_RUN |
+| 5 | Rust Server, module by module | API/DB compatibility, lossless migration + rollback | `wc-task-server` / `wc-channel` / `wc-audit` / `wc-storage` / `wc-gateway` / `wc-protocol` merged as pure layers; no deployment, real-device NOT_RUN |
+| 6 | Desktop shells (macOS/Windows/Linux) | one-command install | not started |
 
 Identity, permissions and crypto enter the core only after stages 1–2
 prove the FFI shape. Any stage touching data, tokens, pairing, channel
@@ -54,18 +54,33 @@ does not start.
 
 ## Crates
 
-| Crate | What | Status |
+| Crate | What | Dependencies |
 |---|---|---|
-| `wc-task-core` | Task state machine per `contracts/transitions.json` | ✅ 9 tests |
+| `wc-task-core` | Task state machine per `contracts/transitions.json`: pure transition table and validation, no IO | none |
+| `wc-task-server` | Task dispatch / claim / review service layer: lease, fencing and idempotency over the state machine, in-memory only | `wc-task-core` |
+| `wc-channel` | Channel realtime signaling types: mention/wake/presence, dedup keys, sequence and membership validation, no IO | none |
+| `wc-audit` | Append-only audit log hash chain: pure types, verification and checkpoints, no IO | none |
+| `wc-hand` | Device-execution decision core: command validation, approval gate and emergency-stop latch, no device IO | `wc-audit` |
+| `wc-storage` | Local storage abstraction: `Store` trait with in-memory and atomic file implementations | none |
+| `wc-gateway` | Outbound gateway rule engine: routing decisions, subscription node selection/failover and config validation, no network IO | none |
+| `wc-protocol` | Agent wire protocol: framed messages (magic + version + type + length + payload) with CRC32 integrity | none |
+| `wc-bindings` | UniFFI FFI boundary for the Android and iOS shells: task state, stable error codes and handle lifecycle | `uniffi` 0.28, `wc-task-core` |
+
+Workspace conventions: shared `version` / `edition` / `license` /
+`rust-version` live in the root `Cargo.toml` `[workspace.package]`,
+shared dependencies in `[workspace.dependencies]`, and every crate
+inherits `[workspace.lints]` (`unsafe_code = "forbid"`).
 
 ## Build
 
 ```sh
+cargo fmt --all -- --check
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 ```
 
-CI runs both on Linux, macOS and Windows.
+CI runs all four on Linux, macOS and Windows.
 
 ## Rules
 

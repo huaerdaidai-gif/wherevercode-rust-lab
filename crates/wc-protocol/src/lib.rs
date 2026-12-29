@@ -76,12 +76,18 @@ pub struct Frame {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     /// Fewer bytes than a complete frame needs; caller should read more.
-    Incomplete { needed: usize, have: usize },
+    Incomplete {
+        needed: usize,
+        have: usize,
+    },
     BadMagic([u8; 2]),
     UnsupportedVersion(u8),
     UnknownMessageType(u8),
     PayloadTooLarge(usize),
-    CrcMismatch { expected: u32, actual: u32 },
+    CrcMismatch {
+        expected: u32,
+        actual: u32,
+    },
 }
 
 impl Error {
@@ -115,7 +121,10 @@ impl std::fmt::Display for Error {
             Self::UnknownMessageType(t) => write!(f, "unknown message type: {t}"),
             Self::PayloadTooLarge(n) => write!(f, "payload too large: {n} bytes"),
             Self::CrcMismatch { expected, actual } => {
-                write!(f, "crc mismatch: expected {expected:#010x}, got {actual:#010x}")
+                write!(
+                    f,
+                    "crc mismatch: expected {expected:#010x}, got {actual:#010x}"
+                )
             }
         }
     }
@@ -128,7 +137,10 @@ impl Frame {
         if payload.len() > MAX_PAYLOAD {
             return Err(Error::PayloadTooLarge(payload.len()));
         }
-        Ok(Self { message_type, payload })
+        Ok(Self {
+            message_type,
+            payload,
+        })
     }
 
     pub fn message_type(&self) -> MessageType {
@@ -167,7 +179,10 @@ impl Frame {
     /// keep any trailing bytes for the next frame.
     pub fn decode(buf: &[u8]) -> Result<(Self, usize), Error> {
         if buf.len() < HEADER_LEN {
-            return Err(Error::Incomplete { needed: HEADER_LEN, have: buf.len() });
+            return Err(Error::Incomplete {
+                needed: HEADER_LEN,
+                have: buf.len(),
+            });
         }
         let magic = [buf[0], buf[1]];
         if magic != MAGIC {
@@ -183,7 +198,10 @@ impl Frame {
         }
         let total = HEADER_LEN + len + CRC_LEN;
         if buf.len() < total {
-            return Err(Error::Incomplete { needed: total, have: buf.len() });
+            return Err(Error::Incomplete {
+                needed: total,
+                have: buf.len(),
+            });
         }
         let expected = u32::from_be_bytes([
             buf[HEADER_LEN + len],
@@ -196,7 +214,10 @@ impl Frame {
             return Err(Error::CrcMismatch { expected, actual });
         }
         Ok((
-            Self { message_type, payload: buf[HEADER_LEN..HEADER_LEN + len].to_vec() },
+            Self {
+                message_type,
+                payload: buf[HEADER_LEN..HEADER_LEN + len].to_vec(),
+            },
             total,
         ))
     }
@@ -213,7 +234,10 @@ impl Frame {
     pub fn decode_exact(buf: &[u8]) -> Result<Self, Error> {
         let (frame, consumed) = Self::decode(buf)?;
         if consumed != buf.len() {
-            return Err(Error::BadMagic([buf[consumed], buf.get(consumed + 1).copied().unwrap_or(0)]));
+            return Err(Error::BadMagic([
+                buf[consumed],
+                buf.get(consumed + 1).copied().unwrap_or(0),
+            ]));
         }
         Ok(frame)
     }

@@ -395,7 +395,10 @@ fn claim_replay_after_lease_expiry_reclaims_and_restores_lease() {
 
     // Same caller + same attempt_id must re-claim (not replay a stale
     // success): state claimed, holder restored, fresh lease, version bumped.
-    assert_eq!(s.claim_task(&id, "dev1", Some("a1"), after + 10).unwrap(), id);
+    assert_eq!(
+        s.claim_task(&id, "dev1", Some("a1"), after + 10).unwrap(),
+        id
+    );
     let t = s.get(&id).unwrap();
     assert_eq!(t.state(), State::Claimed);
     assert_eq!(t.claimed_by_id(), Some("dev1"));
@@ -409,13 +412,35 @@ fn attach_final_page_bumps_version_exactly_once() {
     s.set_has_pack_agent(true);
     let id = start_with_reviewer(&mut s, 100);
     s.claim_task(&id, "dev1", None, 200).unwrap();
-    let ev = Evidence::new().summary("完成").unwrap().branch("feat/x").unwrap();
+    let ev = Evidence::new()
+        .summary("完成")
+        .unwrap()
+        .branch("feat/x")
+        .unwrap();
     s.submit_work(&id, "dev1", ev, Fence::new(), 300).unwrap();
-    let pack_id = s.list_all().into_iter().find(|t| t.kind() == Kind::Pack).unwrap().task_id().to_string();
+    let pack_id = s
+        .list_all()
+        .into_iter()
+        .find(|t| t.kind() == Kind::Pack)
+        .unwrap()
+        .task_id()
+        .to_string();
     s.claim_task(&pack_id, "dev1", None, 400).unwrap();
-    s.attach_delivery_page(&pack_id, "dev1", wc_task_server::AttachPage::new(1, 2, "一").unwrap(), 500).unwrap();
+    s.attach_delivery_page(
+        &pack_id,
+        "dev1",
+        wc_task_server::AttachPage::new(1, 2, "一").unwrap(),
+        500,
+    )
+    .unwrap();
     let v_before = s.get(&pack_id).unwrap().version();
-    s.attach_delivery_page(&pack_id, "dev1", wc_task_server::AttachPage::new(2, 2, "二").unwrap(), 510).unwrap();
+    s.attach_delivery_page(
+        &pack_id,
+        "dev1",
+        wc_task_server::AttachPage::new(2, 2, "二").unwrap(),
+        510,
+    )
+    .unwrap();
     let t = s.get(&pack_id).unwrap();
     assert_eq!(t.version(), v_before + 1);
     assert_eq!(t.state(), State::Done);
