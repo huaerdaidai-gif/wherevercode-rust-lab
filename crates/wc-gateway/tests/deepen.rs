@@ -3,9 +3,11 @@
 //! 仅使用公开 API（lib.rs / validation / subscription），不动实现代码。
 
 use wc_gateway::subscription::{
-    HealthState, SelectorStrategy, SubNode, SubscriptionGroup, validate_group,
+    validate_group, HealthState, SelectorStrategy, SubNode, SubscriptionGroup,
 };
-use wc_gateway::validation::{validate_rule, validate_rule_source, validate_rules, ValidationError};
+use wc_gateway::validation::{
+    validate_rule, validate_rule_source, validate_rules, ValidationError,
+};
 use wc_gateway::{decide, GatewayConfig, Rule, RuleAction, RuleSource, UserRuleTable};
 
 // ---------- 非法输入拒绝：单条规则 ----------
@@ -38,12 +40,27 @@ fn reject_suffix_dot_edges() {
     // Rule::new 先规范化（trim + 去前导点 + 小写）：
     // 纯点串规范化为空 -> EmptyRuleSuffix；其余点边 -> InvalidRuleSuffix(规范化后后缀)
     for (bad, expected) in [
-        ("foo.com.", ValidationError::InvalidRuleSuffix { suffix: "foo.com.".to_string() }),
-        ("foo..com", ValidationError::InvalidRuleSuffix { suffix: "foo..com".to_string() }),
+        (
+            "foo.com.",
+            ValidationError::InvalidRuleSuffix {
+                suffix: "foo.com.".to_string(),
+            },
+        ),
+        (
+            "foo..com",
+            ValidationError::InvalidRuleSuffix {
+                suffix: "foo..com".to_string(),
+            },
+        ),
         (".", ValidationError::EmptyRuleSuffix),
         ("..", ValidationError::EmptyRuleSuffix),
         ("...", ValidationError::EmptyRuleSuffix),
-        (".foo..com", ValidationError::InvalidRuleSuffix { suffix: "foo..com".to_string() }),
+        (
+            ".foo..com",
+            ValidationError::InvalidRuleSuffix {
+                suffix: "foo..com".to_string(),
+            },
+        ),
     ] {
         let r = Rule::new(bad, RuleAction::Direct, RuleSource::User);
         assert_eq!(validate_rule(&r), Err(expected), "expected reject: {bad}");
@@ -89,7 +106,9 @@ fn rules_reject_each_illegal_entry_among_valid() {
     let bad = Rule::new("bad!.com", RuleAction::Direct, RuleSource::User);
     assert_eq!(
         validate_rules(&[good.clone(), bad]),
-        Err(ValidationError::InvalidRuleSuffix { suffix: "bad!.com".to_string() })
+        Err(ValidationError::InvalidRuleSuffix {
+            suffix: "bad!.com".to_string()
+        })
     );
     // good 自身仍可通过
     assert!(validate_rules(&[good]).is_ok());
@@ -114,7 +133,9 @@ fn rules_reject_duplicates_after_normalization() {
         ];
         assert_eq!(
             validate_rules(&rules),
-            Err(ValidationError::InvalidRuleSuffix { suffix: b.to_string() }),
+            Err(ValidationError::InvalidRuleSuffix {
+                suffix: b.to_string()
+            }),
             "duplicate pair: {a} vs {b}"
         );
     }
@@ -128,7 +149,11 @@ fn cfg() -> GatewayConfig {
 
 #[test]
 fn match_boundary_no_substring_false_positive() {
-    let users = vec![Rule::new("example.com", RuleAction::Reject, RuleSource::User)];
+    let users = vec![Rule::new(
+        "example.com",
+        RuleAction::Reject,
+        RuleSource::User,
+    )];
     for host in ["badexample.com", "example.com.evil.org", "xexample.com"] {
         let d = decide(host, &cfg(), &users);
         assert_eq!(d.matched_rule, None, "false match on {host}");
@@ -138,15 +163,28 @@ fn match_boundary_no_substring_false_positive() {
 
 #[test]
 fn match_boundary_case_and_dot_insensitive() {
-    let users = vec![Rule::new("Example.COM", RuleAction::Reject, RuleSource::User)];
-    assert_eq!(decide("WWW.EXAMPLE.COM", &cfg(), &users).action, RuleAction::Reject);
+    let users = vec![Rule::new(
+        "Example.COM",
+        RuleAction::Reject,
+        RuleSource::User,
+    )];
+    assert_eq!(
+        decide("WWW.EXAMPLE.COM", &cfg(), &users).action,
+        RuleAction::Reject
+    );
     let users2 = vec![Rule {
         suffix: ".example.com".to_string(),
         action: RuleAction::Reject,
         source: RuleSource::User,
     }];
-    assert_eq!(decide("example.com", &cfg(), &users2).action, RuleAction::Reject);
-    assert_eq!(decide("EXAMPLE.com", &cfg(), &users2).action, RuleAction::Reject);
+    assert_eq!(
+        decide("example.com", &cfg(), &users2).action,
+        RuleAction::Reject
+    );
+    assert_eq!(
+        decide("EXAMPLE.com", &cfg(), &users2).action,
+        RuleAction::Reject
+    );
 }
 
 #[test]
@@ -154,7 +192,10 @@ fn match_empty_host_and_empty_rule_never_panic() {
     let users = vec![Rule::new("", RuleAction::Reject, RuleSource::User)];
     let d = decide("", &cfg(), &users);
     assert_eq!(d.action, RuleAction::Direct);
-    assert_eq!(decide("anything.example", &cfg(), &[]).action, RuleAction::Direct);
+    assert_eq!(
+        decide("anything.example", &cfg(), &[]).action,
+        RuleAction::Direct
+    );
 }
 
 #[test]
@@ -162,7 +203,10 @@ fn roundtrip_rule_new_normalization_is_idempotent() {
     for input in ["a.com", ".a.com", "  A.COM  ", ".A.com"] {
         let r1 = Rule::new(input, RuleAction::Direct, RuleSource::User);
         let r2 = Rule::new(&r1.suffix, RuleAction::Direct, RuleSource::User);
-        assert_eq!(r1.suffix, r2.suffix, "normalization not idempotent for {input}");
+        assert_eq!(
+            r1.suffix, r2.suffix,
+            "normalization not idempotent for {input}"
+        );
         assert_eq!(r1.suffix, "a.com");
     }
 }
@@ -235,7 +279,9 @@ fn validate_group_rejects_all_empty_variants() {
     let g = SubscriptionGroup::new("g", vec![], SelectorStrategy::Ordered, 100);
     assert_eq!(
         validate_group(&g),
-        Err(ValidationError::EmptyNodeList { group: "g".to_string() })
+        Err(ValidationError::EmptyNodeList {
+            group: "g".to_string()
+        })
     );
     let g = SubscriptionGroup::new(
         "g",
@@ -245,12 +291,16 @@ fn validate_group_rejects_all_empty_variants() {
     );
     assert_eq!(
         validate_group(&g),
-        Err(ValidationError::EmptyNodeName { group: "g".to_string() })
+        Err(ValidationError::EmptyNodeName {
+            group: "g".to_string()
+        })
     );
     let g = SubscriptionGroup::new("g", nodes, SelectorStrategy::Ordered, 0);
     assert_eq!(
         validate_group(&g),
-        Err(ValidationError::ZeroMaxLatency { group: "g".to_string() })
+        Err(ValidationError::ZeroMaxLatency {
+            group: "g".to_string()
+        })
     );
 }
 

@@ -22,17 +22,37 @@ struct Row {
 
 const ROWS: &[Row] = &[
     // created
-    Row { action: "start_task", kind: Some(Kind::Work), from: None, to: State::Queued },
+    Row {
+        action: "start_task",
+        kind: Some(Kind::Work),
+        from: None,
+        to: State::Queued,
+    },
     // claim_task (kind any)
-    Row { action: "claim_task", kind: None, from: Some(State::Queued), to: State::Claimed },
+    Row {
+        action: "claim_task",
+        kind: None,
+        from: Some(State::Queued),
+        to: State::Claimed,
+    },
     Row {
         action: "claim_task (re-claim by holder)",
         kind: None,
         from: Some(State::Claimed),
         to: State::Claimed,
     },
-    Row { action: "report_progress", kind: None, from: Some(State::Claimed), to: State::Claimed },
-    Row { action: "heartbeat", kind: None, from: Some(State::Claimed), to: State::Claimed },
+    Row {
+        action: "report_progress",
+        kind: None,
+        from: Some(State::Claimed),
+        to: State::Claimed,
+    },
+    Row {
+        action: "heartbeat",
+        kind: None,
+        from: Some(State::Claimed),
+        to: State::Claimed,
+    },
     // release_task per kind
     Row {
         action: "release_task",
@@ -272,19 +292,35 @@ fn illegal_wrong_kind() {
     assert_eq!(transition(Kind::Pack, None, "start_task"), None);
     // review-only / pack-only rows reject other kinds.
     assert_eq!(
-        transition(Kind::Work, Some(State::Claimed), "submit_result verdict=approve"),
+        transition(
+            Kind::Work,
+            Some(State::Claimed),
+            "submit_result verdict=approve"
+        ),
         None
     );
     assert_eq!(
-        transition(Kind::Pack, Some(State::Claimed), "submit_result verdict=approve"),
+        transition(
+            Kind::Pack,
+            Some(State::Claimed),
+            "submit_result verdict=approve"
+        ),
         None
     );
     assert_eq!(
-        transition(Kind::Work, Some(State::Queued), "system: pack timeout (30 min unclaimed)"),
+        transition(
+            Kind::Work,
+            Some(State::Queued),
+            "system: pack timeout (30 min unclaimed)"
+        ),
         None
     );
     assert_eq!(
-        transition(Kind::Review, Some(State::Queued), "system: pack timeout (30 min unclaimed)"),
+        transition(
+            Kind::Review,
+            Some(State::Queued),
+            "system: pack timeout (30 min unclaimed)"
+        ),
         None
     );
     // work-only decision rows.
@@ -300,10 +336,22 @@ fn illegal_wrong_kind() {
 
 #[test]
 fn illegal_wrong_from() {
-    assert_eq!(transition(Kind::Work, Some(State::Claimed), "start_task"), None);
-    assert_eq!(transition(Kind::Work, Some(State::Queued), "release_task"), None);
-    assert_eq!(transition(Kind::Work, Some(State::Reviewing), "claim_task"), None);
-    assert_eq!(transition(Kind::Work, Some(State::NeedsDecision), "withdraw_task"), None);
+    assert_eq!(
+        transition(Kind::Work, Some(State::Claimed), "start_task"),
+        None
+    );
+    assert_eq!(
+        transition(Kind::Work, Some(State::Queued), "release_task"),
+        None
+    );
+    assert_eq!(
+        transition(Kind::Work, Some(State::Reviewing), "claim_task"),
+        None
+    );
+    assert_eq!(
+        transition(Kind::Work, Some(State::NeedsDecision), "withdraw_task"),
+        None
+    );
     assert_eq!(
         transition(Kind::Work, Some(State::Queued), "reopen_task"),
         None
@@ -315,7 +363,10 @@ fn illegal_wrong_from() {
     // from=None for a non-creation row.
     assert_eq!(transition(Kind::Work, None, "claim_task"), None);
     assert_eq!(transition(Kind::Work, None, "withdraw_task"), None);
-    assert_eq!(transition(Kind::Pack, None, "attach_delivery_diff (final page)"), None);
+    assert_eq!(
+        transition(Kind::Pack, None, "attach_delivery_diff (final page)"),
+        None
+    );
 }
 
 #[test]
@@ -351,11 +402,17 @@ fn illegal_from_terminal_except_allowed_rows() {
     for kind in [Kind::Review, Kind::Pack] {
         for t in terminals {
             assert_eq!(transition(kind, Some(t), "reopen_task"), None);
-            assert_eq!(transition(kind, Some(t), "ui_delete_task (soft delete)"), None);
+            assert_eq!(
+                transition(kind, Some(t), "ui_delete_task (soft delete)"),
+                None
+            );
         }
     }
     // reviewing is not terminal but has restricted exits too.
-    assert_eq!(transition(Kind::Work, Some(State::Reviewing), "reopen_task"), None);
+    assert_eq!(
+        transition(Kind::Work, Some(State::Reviewing), "reopen_task"),
+        None
+    );
 }
 
 #[test]
@@ -365,7 +422,10 @@ fn creation_only_from_none() {
             assert_eq!(transition(kind, Some(s), "start_task"), None);
         }
     }
-    assert_eq!(transition(Kind::Work, None, "start_task"), Some(State::Queued));
+    assert_eq!(
+        transition(Kind::Work, None, "start_task"),
+        Some(State::Queued)
+    );
 }
 
 #[test]

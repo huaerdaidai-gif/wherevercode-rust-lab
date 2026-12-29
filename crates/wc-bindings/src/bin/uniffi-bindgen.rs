@@ -69,7 +69,11 @@ fn run() -> Result<(), String> {
                 .map(|component| component.ci.namespace().to_string())
                 .collect()
         }),
-        other => return Err(format!("unsupported language '{other}': expected kotlin or swift")),
+        other => {
+            return Err(format!(
+                "unsupported language '{other}': expected kotlin or swift"
+            ))
+        }
     }
     .map_err(|error| format!("binding generation failed: {error}"))?;
 
