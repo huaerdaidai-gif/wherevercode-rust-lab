@@ -38,3 +38,9 @@ jobs:
       # workloads; timing reported, never asserted). The seeded
       # fuzz/property suites run inside `cargo test` above.
       - run: cargo bench -p wc-protocol -p wc-channel -p wc-task-core -p wc-storage --benches
+      # Mutational fuzz harness (std-only, deterministic seed):
+      # replays the committed corpus, then runs bounded mutants
+      # against every byte parser on all three platforms. A crash
+      # or broken invariant fails the job; the seed in the log
+      # plus the corpus reproduces it exactly.
+      - run: cargo run -p wc-fuzz -- --corpus crates/wc-fuzz/corpus --iterations 5000 --artifact-dir target/fuzz-artifacts

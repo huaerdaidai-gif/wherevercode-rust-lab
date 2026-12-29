@@ -1,0 +1,18 @@
+[package]
+name = "wc-fuzz"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Std-only mutational fuzz harness for the workspace byte parsers (no libFuzzer, no nightly, no new dependencies)"
+publish = false
+
+[dependencies]
+wc-audit = { path = "../wc-audit" }
+wc-channel = { path = "../wc-channel" }
+wc-protocol = { path = "../wc-protocol" }
+wc-runtime = { path = "../wc-runtime" }
+wc-storage = { path = "../wc-storage" }
+
+[lints]
+workspace = true
