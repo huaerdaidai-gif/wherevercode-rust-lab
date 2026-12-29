@@ -13,6 +13,7 @@ wc-channel = { path = "../wc-channel" }
 wc-protocol = { path = "../wc-protocol" }
 wc-runtime = { path = "../wc-runtime" }
 wc-storage = { path = "../wc-storage" }
+wc-task-server = { path = "../wc-task-server" }
 
 [lints]
 workspace = true

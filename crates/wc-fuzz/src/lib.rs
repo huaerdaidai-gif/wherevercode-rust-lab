@@ -32,6 +32,7 @@ use wc_channel::MentionSignal;
 use wc_protocol::{Frame, MessageType};
 use wc_runtime::{decode_mention, encode_mention, FrameReader, RuntimeError};
 use wc_storage::{decode_envelope, encode_envelope, EnvelopeError};
+use wc_task_server::{SnapshotError, StartTask, TaskService};
 
 /// Largest input the harness will feed a parser by default.
 /// Mutants are truncated to this bound so a run stays fast and a
@@ -56,17 +57,20 @@ pub enum Target {
     Mention,
     /// `wc-runtime` frame-stream reader with corrupt-byte resync.
     FrameStream,
+    /// `wc-task-server` `WCT1` whole-ledger snapshot decode.
+    TaskSnapshot,
 }
 
 impl Target {
     /// Every target, in stable order.
-    pub fn all() -> [Target; 5] {
+    pub fn all() -> [Target; 6] {
         [
             Target::ProtocolFrame,
             Target::AuditLog,
             Target::StorageEnvelope,
             Target::Mention,
             Target::FrameStream,
+            Target::TaskSnapshot,
         ]
     }
 
@@ -78,6 +82,7 @@ impl Target {
             Target::StorageEnvelope => "storage-envelope",
             Target::Mention => "mention",
             Target::FrameStream => "frame-stream",
+            Target::TaskSnapshot => "task-snapshot",
         }
     }
 
@@ -246,6 +251,48 @@ pub fn seeds(target: Target) -> Vec<Vec<u8>> {
                 truncated_tail,
             ]
         }
+        Target::TaskSnapshot => {
+            let empty = TaskService::new().to_snapshot_bytes(0);
+            let mut svc = TaskService::new();
+            svc.register_agent("dev1").expect("agent");
+            svc.register_agent("rev1").expect("agent");
+            let id = svc
+                .start_task(
+                    StartTask::new("dev1", "fuzz ledger", "proj1")
+                        .expect("request")
+                        .reviewer("rev1")
+                        .expect("reviewer")
+                        .channel("ch1")
+                        .expect("channel")
+                        .idempotency_key("key1")
+                        .expect("key"),
+                    100,
+                )
+                .expect("dispatch");
+            svc.claim_task(&id, "dev1", Some("att-1"), 200)
+                .expect("claim");
+            let full = svc.to_snapshot_bytes(3);
+            let mut bad_magic = full.clone();
+            bad_magic[0] = b'X';
+            let mut future = full.clone();
+            future[3] = b'9';
+            let mut huge_count = full.clone();
+            huge_count[21..29].copy_from_slice(&u64::MAX.to_le_bytes());
+            let mut bad_checksum = full.clone();
+            let last = bad_checksum.len() - 1;
+            bad_checksum[last] ^= 0xff;
+            vec![
+                Vec::new(),
+                b"WCT1".to_vec(),
+                empty,
+                full.clone(),
+                full[..full.len() - 3].to_vec(),
+                bad_magic,
+                future,
+                huge_count,
+                bad_checksum,
+            ]
+        }
     }
 }
 
@@ -261,6 +308,7 @@ pub fn run_once(target: Target, input: &[u8]) -> Result<u64, String> {
         Target::StorageEnvelope => run_storage_envelope(input),
         Target::Mention => run_mention(input),
         Target::FrameStream => run_frame_stream(input),
+        Target::TaskSnapshot => run_task_snapshot(input),
     }
 }
 
@@ -448,6 +496,34 @@ fn run_frame_stream(input: &[u8]) -> Result<u64, String> {
     Err("frame stream did not terminate within the input bound".into())
 }
 
+fn run_task_snapshot(input: &[u8]) -> Result<u64, String> {
+    match TaskService::from_snapshot_bytes(input) {
+        Ok((service, generation)) => {
+            if service.to_snapshot_bytes(generation) != input {
+                return Err("decoded task snapshot does not re-encode byte-for-byte".into());
+            }
+            Ok(class(&[
+                1,
+                len_bucket(service.list_all().len()),
+                len_bucket(service.events().len()),
+            ]))
+        }
+        Err(error) => {
+            let code = match error {
+                SnapshotError::BadMagic => 1,
+                SnapshotError::UnsupportedVersion(_) => 2,
+                SnapshotError::Truncated => 3,
+                SnapshotError::TrailingBytes => 4,
+                SnapshotError::InvalidUtf8 => 5,
+                SnapshotError::ChecksumMismatch => 6,
+                SnapshotError::InvalidValue(_) => 7,
+                _ => 8,
+            };
+            Ok(class(&[2, code, len_bucket(input.len())]))
+        }
+    }
+}
+
 /// Deterministic PRNG (xorshift64*), same family as the seeded
 /// property suites: a seed fully determines a run.
 #[derive(Debug, Clone)]
@@ -493,6 +569,8 @@ const DICTIONARY: &[&[u8]] = &[
     b"WCM1",
     b"WCS1",
     b"WCS9",
+    b"WCT1",
+    b"WCT9",
     &[0, 0, 0, 0],
     &[0xff, 0xff, 0xff, 0xff],
     &[1, 0, 0, 0, 0, 0, 0, 0],

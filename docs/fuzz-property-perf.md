@@ -21,13 +21,14 @@ deterministic per seed:
 
 - Targets: every byte parser — `wc-protocol` frame decode, the
   `wc-audit` `WCA1` log, the `wc-storage` `WCS1` envelope, the
-  `wc-runtime` `WCM1` mention layout, and the `wc-runtime`
-  frame-stream resync reader. Each target checks its round-trip
+  `wc-runtime` `WCM1` mention layout, the `wc-runtime`
+  frame-stream resync reader, and the `wc-task-server` `WCT1`
+  whole-ledger snapshot. Each target checks its round-trip
   / accounting invariants on every mutant, not just "no panic".
 - Mutations: bit flips, byte set/arithmetic, truncation,
   extension, slice delete/duplicate, donor splice from another
   pool entry, dictionary-token insertion (the `WC`/`WCA1`/
-  `WCM1`/`WCS1` magics and extreme length shapes), and 4-byte
+  `WCM1`/`WCS1`/`WCT1` magics and extreme length shapes), and 4-byte
   length-field stomps.
 - Feedback: a mutant that reaches a new outcome class (error
   variant / success shape) is retained in the pool, so later

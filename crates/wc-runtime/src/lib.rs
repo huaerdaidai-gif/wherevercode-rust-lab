@@ -21,6 +21,14 @@
 //!   primary falls back to a verified backup and repairs the
 //!   primary; if both slots are corrupt it fails closed and
 //!   overwrites nothing.
+//! - [`PersistentTaskService`]: the [`wc_task_server::TaskService`]
+//!   dispatch ledger persisted through a [`wc_storage::Store`] in
+//!   two slots as `WCT1` snapshots. Mutations persist
+//!   backup-then-primary before they are visible in memory; on
+//!   open the higher snapshot generation wins, a corrupt or stale
+//!   slot is repaired, and equal-generation slot divergence
+//!   fails closed instead of picking a winner (single-writer
+//!   host still required; see [`PersistentTaskService`]).
 //! - [`ChannelInbox`]: a persistent [`wc_channel::DedupLedger`] so a mention
 //!   re-delivered after a process restart is still a duplicate. A
 //!   failed persist rolls the in-memory insert back, so the caller
@@ -37,9 +45,11 @@ mod error;
 mod inbox;
 mod mention_codec;
 mod stream;
+mod task_store;
 
 pub use audit_store::PersistentAudit;
 pub use error::RuntimeError;
 pub use inbox::ChannelInbox;
 pub use mention_codec::{decode_mention, encode_mention, MENTION_MAGIC};
 pub use stream::{FrameReader, FrameWriter};
+pub use task_store::PersistentTaskService;
