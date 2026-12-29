@@ -2,9 +2,11 @@
 //!
 //! 仅使用公开 API（lib.rs / validation / subscription），不动实现代码。
 
-use wc_gateway::subscription::{HealthState, SelectorStrategy, SubNode, SubscriptionGroup};
+use wc_gateway::subscription::{
+    HealthState, SelectorStrategy, SubNode, SubscriptionGroup, validate_group,
+};
 use wc_gateway::validation::{validate_rule, validate_rule_source, validate_rules, ValidationError};
-use wc_gateway::{decide, normalize_placeholder, GatewayConfig, Rule, RuleAction, RuleSource, UserRuleTable};
+use wc_gateway::{decide, GatewayConfig, Rule, RuleAction, RuleSource, UserRuleTable};
 
 // ---------- 非法输入拒绝：单条规则 ----------
 
