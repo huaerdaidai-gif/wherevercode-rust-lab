@@ -591,6 +591,24 @@ mod tests {
         let mut bad_count = bytes.clone();
         bad_count[4..12].copy_from_slice(&u64::MAX.to_le_bytes());
         assert_eq!(AuditLog::from_bytes(&bad_count), Err(DecodeError::Truncated));
+        // Invalid UTF-8 in any string field payload is rejected: replace
+        // a single payload byte with 0xFF, keeping every length field
+        // (and the total length) unchanged, so only UTF-8 validity fails.
+        for field in [b"alice".as_slice(), b"login".as_slice(), b"from 10.0.0.1".as_slice()] {
+            let pos = bytes
+                .windows(field.len())
+                .position(|w| w == field)
+                .expect("field payload");
+            let mut bad_utf8 = bytes.clone();
+            bad_utf8[pos] = 0xFF;
+            assert_eq!(bad_utf8.len(), bytes.len());
+            assert_eq!(
+                AuditLog::from_bytes(&bad_utf8),
+                Err(DecodeError::InvalidUtf8),
+                "field {:?}",
+                String::from_utf8_lossy(field)
+            );
+        }
     }
 
     #[test]
