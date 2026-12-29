@@ -16,7 +16,14 @@ idempotent, resumable, byte-exact inverse), and `get_versioned` /
 writing new values already enveloped. Raw `Store` semantics are
 unchanged; a value starting with `WCS` + an ASCII digit is the
 reserved envelope prefix and fails closed instead of being guessed
-at. See `src/migrate.rs` module docs for the format and semantics.
+at, so corrupt/unknown-version envelopes are never swallowed as
+raw. A genuine legacy value colliding with that prefix migrates
+losslessly via the explicit operator marking path
+`migrate_namespace_marking_legacy` /
+`rollback_namespace_marking_legacy` (identify the named key, verify
+it is legacy raw out of band, re-run naming it; same marking rolls
+back byte-for-byte and re-runs idempotently). See `src/migrate.rs`
+module docs for the format and semantics.
 
 Dependencies: none.
 

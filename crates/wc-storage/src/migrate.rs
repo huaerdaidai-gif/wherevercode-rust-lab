@@ -22,14 +22,31 @@
 //! values and recompute checksums.
 //!
 //! Reserved prefix: a stored value beginning with `WCS` followed by
-//! an ASCII digit is always treated as an envelope, never as legacy
-//! raw data. A legacy payload that happens to start with those four
-//! bytes therefore cannot be migrated automatically;
-//! [`migrate_namespace`] fails closed on it instead of guessing, and
-//! the operator must rewrite that one value through
-//! [`put_versioned`] explicitly. Every other legacy value migrates
-//! and rolls back losslessly, including empty and binary payloads
-//! and payloads that themselves contain `WCS1` later on.
+//! an ASCII digit is treated as an envelope, never guessed to be
+//! legacy raw data, so a corrupt or unknown-version envelope fails
+//! closed instead of being swallowed as raw bytes. The historical
+//! [`Store`] accepted arbitrary raw bytes, though, so a genuine
+//! legacy value can collide with the prefix (`WCS1...`, `WCS7...`).
+//! Those values migrate losslessly through the explicit marking
+//! path: [`migrate_namespace`] first fails closed and names the
+//! conflicting key in [`MigrationError::Envelope`]; the operator
+//! verifies out of band that the value really is legacy raw (not a
+//! damaged envelope) and re-runs
+//! [`migrate_namespace_marking_legacy`] naming that key. A marked
+//! key whose bytes do not strictly decode as an envelope is wrapped
+//! byte-for-byte as legacy raw; a marked key that already strictly
+//! decodes is treated as already migrated, which keeps re-runs
+//! after an interruption idempotent (a legacy value byte-identical
+//! to a valid envelope is indistinguishable from one and is already
+//! enveloped semantically). [`rollback_namespace_marking_legacy`]
+//! takes the same key list: marked keys still holding raw bytes are
+//! left untouched, marked keys holding a valid envelope are
+//! unwrapped back to the exact conflicting raw bytes. Marking is an
+//! operator assertion recorded by the caller, never inferred from
+//! a decode failure: unmarked corrupt or unknown-version envelopes
+//! still abort the whole operation before any write. Every other
+//! legacy value migrates and rolls back losslessly, including empty
+//! and binary payloads and payloads that contain `WCS1` later on.
 //!
 //! Migration is two-phase and resumable: [`migrate_namespace`] first
 //! scans and validates the whole namespace (any corrupt or
@@ -206,6 +223,9 @@ pub struct MigrationReport {
     pub migrated: usize,
     /// Values that were already enveloped and left untouched.
     pub already_enveloped: usize,
+    /// Marked legacy keys present in the namespace (see
+    /// [`migrate_namespace_marking_legacy`]).
+    pub legacy_marked: usize,
 }
 
 /// Outcome of [`rollback_namespace`].
@@ -217,6 +237,9 @@ pub struct RollbackReport {
     pub rolled_back: usize,
     /// Values that were already legacy raw and left untouched.
     pub already_legacy: usize,
+    /// Marked legacy keys present in the namespace (see
+    /// [`rollback_namespace_marking_legacy`]).
+    pub legacy_marked: usize,
 }
 
 /// Read one value through the envelope: an enveloped value yields
@@ -255,22 +278,39 @@ pub fn put_versioned<S: Store>(
 }
 
 /// `(key, bytes)` pairs split by format: legacy raw values first,
-/// enveloped payloads second.
-type ScannedNamespace = (Vec<(String, Vec<u8>)>, Vec<(String, Vec<u8>)>);
+/// enveloped payloads second, plus how many marked legacy keys
+/// were present.
+type ScannedNamespace = (Vec<(String, Vec<u8>)>, Vec<(String, Vec<u8>)>, usize);
 
-/// Scan a namespace once, classifying every value. Any value with
-/// the reserved prefix must strictly decode, otherwise the whole
-/// operation aborts before any write.
-fn scan<S: Store>(store: &S, namespace: &str) -> Result<ScannedNamespace, MigrationError> {
+/// Scan a namespace once, classifying every value. Any unmarked
+/// value with the reserved prefix must strictly decode, otherwise
+/// the whole operation aborts before any write. A marked key (the
+/// operator asserts its bytes are legacy raw) that does not
+/// strictly decode is legacy raw even under the reserved prefix; a
+/// marked key that does strictly decode is already enveloped, so
+/// re-running with the same marking after an interruption neither
+/// double-wraps on migration nor re-wraps on rollback.
+fn scan<S: Store>(
+    store: &S,
+    namespace: &str,
+    legacy_keys: &[&str],
+) -> Result<ScannedNamespace, MigrationError> {
     let mut legacy = Vec::new();
     let mut enveloped = Vec::new();
+    let mut legacy_marked = 0;
     for key in store.list_keys(namespace)? {
         let Some(bytes) = store.get(namespace, &key)? else {
             // Deleted between listing and reading; the caller was
             // told to quiesce the namespace, so just skip it.
             continue;
         };
-        if has_reserved_prefix(&bytes) {
+        let marked = legacy_keys.contains(&key.as_str());
+        if marked {
+            legacy_marked += 1;
+        }
+        if marked && decode_envelope(&bytes).is_err() {
+            legacy.push((key, bytes));
+        } else if has_reserved_prefix(&bytes) {
             let payload = decode_envelope(&bytes).map_err(|error| MigrationError::Envelope {
                 key: key.clone(),
                 error,
@@ -280,7 +320,7 @@ fn scan<S: Store>(store: &S, namespace: &str) -> Result<ScannedNamespace, Migrat
             legacy.push((key, bytes));
         }
     }
-    Ok((legacy, enveloped))
+    Ok((legacy, enveloped, legacy_marked))
 }
 
 /// Write `value` at `key` and read it back, requiring the stored
@@ -307,11 +347,29 @@ pub fn migrate_namespace<S: Store>(
     store: &S,
     namespace: &str,
 ) -> Result<MigrationReport, MigrationError> {
-    let (legacy, enveloped) = scan(store, namespace)?;
+    migrate_namespace_marking_legacy(store, namespace, &[])
+}
+
+/// [`migrate_namespace`] plus the explicit conflict path: keys in
+/// `legacy_keys` are operator-asserted legacy raw values, so a
+/// marked value beginning with `WCS` + an ASCII digit that does not
+/// strictly decode as an envelope is wrapped byte-for-byte instead
+/// of failing closed. Unmarked corrupt or unknown-version
+/// envelopes still abort before any write; a decode failure alone
+/// never marks a value legacy. Re-running with the same marking is
+/// idempotent, including after an interruption mid-write. See the
+/// module docs for the identify-verify-mark procedure.
+pub fn migrate_namespace_marking_legacy<S: Store>(
+    store: &S,
+    namespace: &str,
+    legacy_keys: &[&str],
+) -> Result<MigrationReport, MigrationError> {
+    let (legacy, enveloped, legacy_marked) = scan(store, namespace, legacy_keys)?;
     let mut report = MigrationReport {
         scanned: legacy.len() + enveloped.len(),
         migrated: 0,
         already_enveloped: enveloped.len(),
+        legacy_marked,
     };
     for (key, raw) in legacy {
         write_verified(store, namespace, &key, encode_envelope(&raw))?;
@@ -327,11 +385,26 @@ pub fn rollback_namespace<S: Store>(
     store: &S,
     namespace: &str,
 ) -> Result<RollbackReport, MigrationError> {
-    let (legacy, enveloped) = scan(store, namespace)?;
+    rollback_namespace_marking_legacy(store, namespace, &[])
+}
+
+/// [`rollback_namespace`] taking the same `legacy_keys` marking as
+/// [`migrate_namespace_marking_legacy`]: a marked key still holding
+/// raw reserved-prefix bytes is left untouched, and a marked key
+/// holding a valid envelope (a migrated conflict value) is
+/// unwrapped back to its exact raw bytes. Unmarked corrupt or
+/// unknown-version envelopes still abort before any write.
+pub fn rollback_namespace_marking_legacy<S: Store>(
+    store: &S,
+    namespace: &str,
+    legacy_keys: &[&str],
+) -> Result<RollbackReport, MigrationError> {
+    let (legacy, enveloped, legacy_marked) = scan(store, namespace, legacy_keys)?;
     let mut report = RollbackReport {
         scanned: legacy.len() + enveloped.len(),
         rolled_back: 0,
         already_legacy: legacy.len(),
+        legacy_marked,
     };
     for (key, payload) in enveloped {
         write_verified(store, namespace, &key, payload)?;
@@ -437,7 +510,8 @@ mod tests {
             MigrationReport {
                 scanned: 4,
                 migrated: 3,
-                already_enveloped: 1
+                already_enveloped: 1,
+                legacy_marked: 0
             }
         );
         // Every value reads back as its original payload.
@@ -469,7 +543,8 @@ mod tests {
             MigrationReport {
                 scanned: 4,
                 migrated: 0,
-                already_enveloped: 4
+                already_enveloped: 4,
+                legacy_marked: 0
             }
         );
         let after: Vec<_> = store
@@ -499,7 +574,8 @@ mod tests {
             RollbackReport {
                 scanned: 3,
                 rolled_back: 3,
-                already_legacy: 0
+                already_legacy: 0,
+                legacy_marked: 0
             }
         );
         for (key, value) in &originals {
@@ -512,7 +588,8 @@ mod tests {
             RollbackReport {
                 scanned: 3,
                 rolled_back: 0,
-                already_legacy: 3
+                already_legacy: 3,
+                legacy_marked: 0
             }
         );
     }
@@ -552,21 +629,149 @@ mod tests {
     }
 
     #[test]
-    fn reserved_prefix_legacy_value_fails_closed() {
+    fn reserved_prefix_legacy_value_fails_closed_unmarked() {
         let store = MemoryStore::new();
         // Raw legacy bytes that collide with the reserved prefix are
-        // never guessed at; the explicit escape hatch is
-        // put_versioned with the same payload.
+        // never guessed at: unmarked, migration fails closed and
+        // writes nothing.
         store
             .put("ns", "k", b"WCS1-not-really-an-envelope".to_vec())
             .unwrap();
         assert!(migrate_namespace(&store, "ns").is_err());
-        put_versioned(&store, "ns", "k", b"WCS1-not-really-an-envelope").unwrap();
+        assert!(rollback_namespace(&store, "ns").is_err());
         assert_eq!(
-            get_versioned(&store, "ns", "k").unwrap(),
+            store.get("ns", "k").unwrap(),
             Some(b"WCS1-not-really-an-envelope".to_vec())
         );
-        assert_eq!(migrate_namespace(&store, "ns").unwrap().migrated, 0);
+    }
+
+    #[test]
+    fn marked_reserved_prefix_legacy_values_migrate_and_roll_back_losslessly() {
+        let store = MemoryStore::new();
+        // Mixed namespace: plain raw, a valid envelope, and legacy
+        // raw values colliding with WCS1 and other WCS<digit>
+        // prefixes.
+        store.put("ns", "plain", b"raw".to_vec()).unwrap();
+        put_versioned(&store, "ns", "already", b"new-format").unwrap();
+        let conflicts: Vec<(&str, Vec<u8>)> = vec![
+            ("wcs1", b"WCS1-not-really-an-envelope".to_vec()),
+            ("wcs2", b"WCS2legacy".to_vec()),
+            ("wcs7", b"WCS7\x00\xffbinary".to_vec()),
+        ];
+        for (key, value) in &conflicts {
+            store.put("ns", key, value.clone()).unwrap();
+        }
+        let marked = ["wcs1", "wcs2", "wcs7"];
+
+        // Unmarked migration aborts before any write.
+        assert!(migrate_namespace(&store, "ns").is_err());
+        assert_eq!(store.get("ns", "plain").unwrap(), Some(b"raw".to_vec()));
+
+        // Marked migration wraps the conflict values byte-for-byte.
+        let report = migrate_namespace_marking_legacy(&store, "ns", &marked).unwrap();
+        assert_eq!(
+            report,
+            MigrationReport {
+                scanned: 5,
+                migrated: 4,
+                already_enveloped: 1,
+                legacy_marked: 3
+            }
+        );
+        for (key, value) in &conflicts {
+            assert_eq!(
+                get_versioned(&store, "ns", key).unwrap(),
+                Some(value.clone())
+            );
+        }
+        assert_eq!(
+            get_versioned(&store, "ns", "plain").unwrap(),
+            Some(b"raw".to_vec())
+        );
+        assert_eq!(
+            get_versioned(&store, "ns", "already").unwrap(),
+            Some(b"new-format".to_vec())
+        );
+
+        // Re-running with the same marking (interruption resume)
+        // double-wraps nothing and changes no bytes.
+        let snapshot: Vec<_> = store
+            .list_keys("ns")
+            .unwrap()
+            .iter()
+            .map(|k| store.get("ns", k).unwrap())
+            .collect();
+        let again = migrate_namespace_marking_legacy(&store, "ns", &marked).unwrap();
+        assert_eq!(again.migrated, 0);
+        assert_eq!(again.already_enveloped, 5);
+        let after: Vec<_> = store
+            .list_keys("ns")
+            .unwrap()
+            .iter()
+            .map(|k| store.get("ns", k).unwrap())
+            .collect();
+        assert_eq!(snapshot, after);
+
+        // Rollback with the same marking restores every original
+        // byte, conflict values included, and is idempotent.
+        let report = rollback_namespace_marking_legacy(&store, "ns", &marked).unwrap();
+        assert_eq!(
+            report,
+            RollbackReport {
+                scanned: 5,
+                rolled_back: 5,
+                already_legacy: 0,
+                legacy_marked: 3
+            }
+        );
+        for (key, value) in &conflicts {
+            assert_eq!(store.get("ns", key).unwrap().as_ref(), Some(value));
+        }
+        assert_eq!(store.get("ns", "plain").unwrap(), Some(b"raw".to_vec()));
+        assert_eq!(
+            store.get("ns", "already").unwrap(),
+            Some(b"new-format".to_vec())
+        );
+        let again = rollback_namespace_marking_legacy(&store, "ns", &marked).unwrap();
+        assert_eq!(again.rolled_back, 0);
+        assert_eq!(again.already_legacy, 5);
+    }
+
+    #[test]
+    fn marking_other_keys_does_not_swallow_corrupt_or_unknown_envelopes() {
+        let store = MemoryStore::new();
+        store.put("ns", "conflict", b"WCS3legacy".to_vec()).unwrap();
+        let mut corrupt = encode_envelope(b"payload");
+        let last = corrupt.len() - 1;
+        corrupt[last] ^= 1;
+        store.put("ns", "corrupt", corrupt).unwrap();
+        // Marking the genuine conflict key does not excuse the
+        // unmarked corrupt envelope.
+        assert!(matches!(
+            migrate_namespace_marking_legacy(&store, "ns", &["conflict"]),
+            Err(MigrationError::Envelope {
+                ref key,
+                error: EnvelopeError::ChecksumMismatch
+            }) if key == "corrupt"
+        ));
+        assert_eq!(
+            store.get("ns", "conflict").unwrap(),
+            Some(b"WCS3legacy".to_vec())
+        );
+
+        let store = MemoryStore::new();
+        store.put("ns", "conflict", b"WCS3legacy".to_vec()).unwrap();
+        let mut future = encode_envelope(b"from-the-future");
+        future[3] = b'9';
+        store.put("ns", "future", future).unwrap();
+        assert!(matches!(
+            migrate_namespace_marking_legacy(&store, "ns", &["conflict"]),
+            Err(MigrationError::Envelope {
+                error: EnvelopeError::UnsupportedVersion(9),
+                ..
+            })
+        ));
+        assert!(rollback_namespace_marking_legacy(&store, "ns", &["conflict"]).is_err());
     }
 
     #[test]

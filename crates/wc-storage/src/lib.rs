@@ -21,9 +21,10 @@ pub use error::StorageError;
 pub use file::FileStore;
 pub use memory::MemoryStore;
 pub use migrate::{
-    decode_envelope, encode_envelope, get_versioned, migrate_namespace, put_versioned,
-    rollback_namespace, EnvelopeError, MigrationError, MigrationReport, RollbackReport,
-    ENVELOPE_HEADER_LEN, ENVELOPE_MAGIC,
+    decode_envelope, encode_envelope, get_versioned, migrate_namespace,
+    migrate_namespace_marking_legacy, put_versioned, rollback_namespace,
+    rollback_namespace_marking_legacy, EnvelopeError, MigrationError, MigrationReport,
+    RollbackReport, ENVELOPE_HEADER_LEN, ENVELOPE_MAGIC,
 };
 pub use store::Store;
 
