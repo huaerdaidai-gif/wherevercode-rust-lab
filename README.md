@@ -65,6 +65,7 @@ does not start.
 | `wc-gateway` | Outbound gateway rule engine: routing decisions, subscription node selection/failover and config validation, no network IO | none |
 | `wc-protocol` | Agent wire protocol: framed messages (magic + version + type + length + payload) with CRC32 integrity | none |
 | `wc-runtime` | Real-IO runtime: frame streams with corrupt-byte resync, persistent audit with backup-slot recovery, persistent channel dedup, `WCM1` mention golden layout | `wc-protocol`, `wc-audit`, `wc-channel`, `wc-storage` |
+| `wc-bench` | Std-only performance benchmarks for the hot paths above (protocol framing/CRC32, audit append/verify, task transition, memory storage, channel dedup, gateway decide); `cargo run --release -p wc-bench` | workspace crates only |
 | `wc-bindings` | UniFFI FFI boundary for the Android and iOS shells: task state, stable error codes and handle lifecycle | `uniffi` 0.28, `wc-task-core` |
 
 Workspace conventions: shared `version` / `edition` / `license` /
