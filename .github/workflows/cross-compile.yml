@@ -1,0 +1,162 @@
+name: cross-compile
+# FFI shell-prep evidence: UniFFI binding generation plus cross-compiled
+# wc-bindings artifacts for Android, iOS, macOS, Windows and Linux.
+# This proves the artifacts build and the bindings generate; it does not
+# link any app shell and is not on-device verification (NOT_RUN).
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - ".github/workflows/cross-compile.yml"
+      - "Cargo.toml"
+      - "crates/wc-bindings/**"
+      - "crates/wc-task-core/**"
+  pull_request:
+    paths:
+      - ".github/workflows/cross-compile.yml"
+      - "Cargo.toml"
+      - "crates/wc-bindings/**"
+      - "crates/wc-task-core/**"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: cross-compile-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  bindings-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl, aarch64-unknown-linux-gnu
+      - name: Install cross linkers
+        run: sudo apt-get update && sudo apt-get install -y musl-tools gcc-aarch64-linux-gnu
+      - name: Generate Kotlin and Swift bindings
+        run: bash crates/wc-bindings/scripts/generate-bindings.sh target/bindings
+      - name: Assert generated surface
+        run: |
+          set -euo pipefail
+          find target/bindings -type f | sort
+          grep -rq "CoreHandle" target/bindings/kotlin
+          grep -rq "validateTaskTransition" target/bindings/kotlin
+          grep -rq "CoreHandle" target/bindings/swift
+          grep -rq "validateTaskTransition" target/bindings/swift
+          ls target/bindings/swift/*.h target/bindings/swift/*.modulemap
+      - name: Build Linux musl and aarch64 gnu
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+        run: |
+          set -euo pipefail
+          cargo build -p wc-bindings --release --target x86_64-unknown-linux-musl
+          cargo build -p wc-bindings --release --target aarch64-unknown-linux-gnu
+          file target/x86_64-unknown-linux-musl/release/libwc_bindings.*
+          file target/aarch64-unknown-linux-gnu/release/libwc_bindings.*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wc-bindings-generated-and-linux
+          path: |
+            target/bindings
+            target/x86_64-unknown-linux-musl/release/libwc_bindings.a
+            target/aarch64-unknown-linux-gnu/release/libwc_bindings.so
+          retention-days: 30
+          if-no-files-found: error
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android, armv7-linux-androideabi, x86_64-linux-android
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+      - name: Build Android cdylib per ABI
+        run: |
+          set -euo pipefail
+          export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$ANDROID_NDK_LATEST_HOME}"
+          test -d "$ANDROID_NDK_HOME"
+          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 \
+            -o target/android-jniLibs build -p wc-bindings --release
+          find target/android-jniLibs -type f | sort
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            test -f "target/android-jniLibs/$abi/libwc_bindings.so"
+            file "target/android-jniLibs/$abi/libwc_bindings.so"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wc-bindings-android-jniLibs
+          path: target/android-jniLibs
+          retention-days: 30
+          if-no-files-found: error
+  apple:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios, aarch64-apple-ios-sim, x86_64-apple-ios, aarch64-apple-darwin, x86_64-apple-darwin
+      - name: Generate Swift bindings
+        run: bash crates/wc-bindings/scripts/generate-bindings.sh target/bindings
+      - name: Build iOS and macOS libraries
+        run: |
+          set -euo pipefail
+          for target in aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios \
+                        aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build -p wc-bindings --release --target "$target"
+            file "target/$target/release/libwc_bindings.a"
+          done
+      - name: Package XCFramework (device + simulator)
+        run: |
+          set -euo pipefail
+          mkdir -p target/xcframework-headers
+          cp target/bindings/swift/*.h target/bindings/swift/*.modulemap \
+            target/xcframework-headers/
+          lipo -create \
+            target/aarch64-apple-ios-sim/release/libwc_bindings.a \
+            target/x86_64-apple-ios/release/libwc_bindings.a \
+            -output target/libwc_bindings-sim.a
+          xcodebuild -create-xcframework \
+            -library target/aarch64-apple-ios/release/libwc_bindings.a \
+            -headers target/xcframework-headers \
+            -library target/libwc_bindings-sim.a \
+            -headers target/xcframework-headers \
+            -output target/WhereverCodeBindings.xcframework
+          find target/WhereverCodeBindings.xcframework -type f | sort
+          swiftc -parse target/bindings/swift/*.swift
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wc-bindings-apple
+          path: |
+            target/WhereverCodeBindings.xcframework
+            target/bindings/swift
+            target/aarch64-apple-darwin/release/libwc_bindings.dylib
+            target/x86_64-apple-darwin/release/libwc_bindings.dylib
+          retention-days: 30
+          if-no-files-found: error
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Build Windows cdylib
+        shell: pwsh
+        run: |
+          cargo build -p wc-bindings --release --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $dll = "target/x86_64-pc-windows-msvc/release/wc_bindings.dll"
+          if (-not (Test-Path $dll)) { throw "missing $dll" }
+          Get-Item $dll | Format-List FullName, Length
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wc-bindings-windows
+          path: target/x86_64-pc-windows-msvc/release/wc_bindings.dll
+          retention-days: 30
+          if-no-files-found: error

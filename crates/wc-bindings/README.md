@@ -74,15 +74,32 @@ cargo run -p wc-bindings --features bindgen --bin uniffi-bindgen -- \
 The `bindgen` feature is off by default so shell builds do not compile
 the bindgen dependency tree into the shipped library.
 
+## Cross-compile CI
+
+`.github/workflows/cross-compile.yml` builds the shell artifacts and
+regenerates the bindings on every change to this crate or `wc-task-core`
+(and on manual dispatch). It uploads each result as a workflow artifact:
+
+| Job | Runner | Evidence |
+| --- | --- | --- |
+| `bindings-linux` | Ubuntu | Kotlin + Swift generation with surface assertions (`CoreHandle`, `validateTaskTransition`, FFI header/module map); `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-gnu` release libraries |
+| `android` | Ubuntu + NDK (`cargo-ndk`) | `libwc_bindings.so` for `arm64-v8a`, `armeabi-v7a`, `x86_64`, laid out as `jniLibs/<abi>/` |
+| `apple` | macOS | `aarch64-apple-ios` device + simulator (`aarch64`/`x86_64`, lipo-merged) `staticlib`s packaged by `xcodebuild -create-xcframework` with the generated header/module map; `aarch64`/`x86_64-apple-darwin` dylibs; generated Swift parse-checked |
+| `windows` | Windows | `x86_64-pc-windows-msvc` release `wc_bindings.dll` |
+
+Host `cargo test` on Linux/macOS/Windows stays in `rust.yml`. A green
+cross-compile run proves the artifacts build and the bindings generate
+for the current exported surface; it does not prove any shell loads
+them.
+
 ## Shell integration (not yet done)
 
-- Android: cross-compile the `cdylib` per ABI (`aarch64-linux-android`,
-  etc.), place the `.so` files under `jniLibs/<abi>/`, add the generated
-  Kotlin sources plus the JNA dependency, then call `CoreHandle()`.
-- iOS: cross-compile the `staticlib` for device + simulator targets,
-  package with `xcodebuild -create-xcframework` together with the
-  generated Swift sources and the FFI header/module map, then link the
-  XCFramework into the app target.
+- Android: take the CI `jniLibs/<abi>/` `.so` files (or rebuild per
+  ABI), add the generated Kotlin sources plus the JNA dependency, then
+  call `CoreHandle()`.
+- iOS: take the CI `WhereverCodeBindings.xcframework` plus the
+  generated Swift sources, then link the XCFramework into the app
+  target.
 
 ## Verification status
 
@@ -90,10 +107,11 @@ the bindgen dependency tree into the shipped library.
   in shell call order and `tests/core_surface.rs` covers the
   core-backed transition validation; run with
   `cargo test -p wc-bindings`.
-- Binding generation from a host-built library: verified by
-  `scripts/generate-bindings.sh` (Kotlin + Swift output non-empty) for
-  the original surface; regenerating bindings for the core-backed
-  exports above is **NOT_RUN**.
+- Binding generation for the current surface (including the
+  core-backed exports) and per-target cross-compilation run in
+  `cross-compile.yml` as described above; the run for a given head is
+  the evidence, not this file.
 - On-device Android/iOS shell integration: **NOT_RUN** — no shell build
-  links this crate yet, and no cross-compiled artifact has been loaded
-  on a device or simulator.
+  links this crate yet, the XCFramework is not linked into the iOS test
+  app, and no cross-compiled artifact has been loaded on a device or
+  simulator. No package has been produced from this crate.
