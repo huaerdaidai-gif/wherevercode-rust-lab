@@ -15,7 +15,6 @@ unsafe_code = "forbid"
 wc-audit = { path = "crates/wc-audit" }
 wc-bindings = { path = "crates/wc-bindings" }
 wc-channel = { path = "crates/wc-channel" }
-wc-gateway = { path = "crates/wc-gateway" }
 wc-hand = { path = "crates/wc-hand" }
 wc-protocol = { path = "crates/wc-protocol" }
 wc-storage = { path = "crates/wc-storage" }

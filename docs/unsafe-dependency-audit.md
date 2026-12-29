@@ -30,27 +30,90 @@ cases run in CI via `scripts/test_audit_unsafe_deps.py`.
 - **Direct external dependencies: two.**
   - `uniffi` 0.28 — runtime dependency of `wc-bindings` only, declared
     once in `[workspace.dependencies]`.
-  - `camino` 1 — optional, enabled only by the `bindgen` feature of
-    `wc-bindings` for the `uniffi-bindgen` host binary. Default shell
-    builds do not compile it into the shipped library.
+  - `camino` 1 — optional as a direct dependency, enabled only by the
+    `bindgen` feature of `wc-bindings` for the `uniffi-bindgen` host
+    binary. It is also pulled in transitively on the host side by
+    `uniffi_macros` / `cargo_metadata`; either way it is not compiled
+    into the shipped library.
   - Every other direct dependency is a workspace-internal `wc-*` crate.
-    All internal crates are now declared once in
-    `[workspace.dependencies]` and referenced with `workspace = true`
-    (previously `wc-integration-tests` repeated path dependencies).
+    Every internal crate that has an in-workspace consumer is declared
+    once in `[workspace.dependencies]` and referenced with
+    `workspace = true` (previously `wc-integration-tests` repeated path
+    dependencies). `wc-gateway` has no in-workspace consumer, so it is
+    deliberately not declared there; declaring it produced a
+    `cargo::unused_workspace_dependencies` manifest warning.
 - **No source redirection.** No git dependencies, no `[patch]`, no
   `[replace]` anywhere in the workspace manifests; the audit script
   rejects all three.
 
+## Transitive dependency inventory (local snapshot)
+
+`Cargo.lock` is gitignored in this lab, so the inventory below is a
+dated local snapshot, not a pin: generated 2026-12-29 with
+`cargo generate-lockfile --offline` from the local registry cache, then
+read back with `cargo tree -d` and `cargo metadata --offline
+--all-features`. CI and fresh clones resolve the newest compatible
+releases again and may see newer patch versions.
+
+- 67 packages total: 10 workspace members + **57 external packages**,
+  all sourced from the crates.io registry
+  (`registry+https://github.com/rust-lang/crates.io-index`), every one
+  with a lockfile checksum. No git, path, or alternate-registry source.
+- **Duplicate versions: one.** `syn` 2.0.119 (via `uniffi_macros`,
+  `uniffi_checksum_derive`, `thiserror-impl`) and `syn` 3.0.12 (via
+  `serde_derive`) coexist. Both are proc-macro-side, host-only, and the
+  split is imposed by the `uniffi` 0.28 tree; it cannot be deduplicated
+  from this workspace without changing the `uniffi`/`serde` majors, so
+  it is recorded, not forced. No other package name repeats.
+- **Licences** (from crate metadata): 49 of 57 are MIT and/or Apache-2.0
+  (including `camino` 1.2.6), `memchr` is Unlicense OR MIT,
+  `unicode-ident` is (MIT OR Apache-2.0) AND Unicode-3.0, and the 8
+  `uniffi*` 0.28.3 crates are **MPL-2.0**. No GPL/AGPL/LGPL licence is
+  present. The MPL-2.0 file-level copyleft on the UniFFI runtime and
+  generated scaffolding is the one licence that needs an explicit
+  decision before any crate graduates out of this lab.
+- External inventory (name version): anyhow 1.0.105, askama 0.12.1,
+  askama_derive 0.12.5, askama_escape 0.10.3, askama_parser 0.2.1,
+  autocfg 1.5.2, basic-toml 0.1.10, bincode 1.3.3, bytes 1.12.2,
+  camino 1.2.6, cargo-platform 0.1.9, cargo_metadata 0.15.4,
+  fs-err 2.11.0, glob 0.3.4, goblin 0.8.2, heck 0.5.0, itoa 1.0.19,
+  log 0.4.35, memchr 2.8.4, mime 0.3.18, mime_guess 2.0.5,
+  minimal-lexical 0.2.1, nom 7.1.3, once_cell 1.21.4, paste 1.0.15,
+  plain 0.2.3, proc-macro2 1.0.113, quote 1.0.47, scroll 0.12.0,
+  scroll_derive 0.12.1, semver 1.0.28, serde 1.0.230,
+  serde_core 1.0.230, serde_derive 1.0.230, serde_json 1.0.157,
+  siphasher 0.3.11, smawk 0.3.3, static_assertions 1.1.0,
+  syn 2.0.119 + 3.0.12, textwrap 0.16.4, thiserror 1.0.69,
+  thiserror-impl 1.0.69, toml 0.5.11, unicase 2.10.0,
+  unicode-ident 1.0.27, unicode-width 0.2.3, uniffi 0.28.3,
+  uniffi_bindgen 0.28.3, uniffi_checksum_derive 0.28.3,
+  uniffi_core 0.28.3, uniffi_macros 0.28.3, uniffi_meta 0.28.3,
+  uniffi_testing 0.28.3, uniffi_udl 0.28.3, weedle2 5.0.0, zmij 1.0.23.
+  Almost the whole tree hangs off `uniffi` 0.28 (bindgen, macros, UDL
+  parsing); the other nine workspace crates have no external
+  dependencies at all.
+- **Unsafe inside dependencies is real.** Keyword counts in the locally
+  cached sources: `uniffi_core` 0.28.3 has 103 lines containing
+  `unsafe`, `camino` 1.2.6 has 37 (counts include comments and tests).
+  `forbid(unsafe_code)` covers this workspace's own code only; the
+  shipped FFI library contains UniFFI runtime unsafe by design.
+
 ## Residual risks, stated plainly
 
-- The gate covers **direct** dependencies and hand-written unsafe only.
-  Transitive dependencies of `uniffi` (proc-macro and runtime support
-  crates) and of `camino` are not enumerated here, and generated UniFFI
-  scaffolding contains unsafe code inside the `uniffi` crate itself —
-  that is the audited boundary, not a claim that the shipped binary
-  contains no unsafe at all. A transitive audit (`cargo tree` review or
-  `cargo-deny` advisories/licenses) is still owed before any crate
-  graduates out of this lab.
+- The CI gate covers **direct** dependencies and hand-written unsafe
+  only; the transitive inventory above is a manual snapshot and will
+  drift as new compatible releases resolve. Generated UniFFI
+  scaffolding contains unsafe code inside the `uniffi` crates
+  themselves — that is the audited boundary, not a claim that the
+  shipped binary contains no unsafe at all.
+- **Vulnerability audit NOT_RUN.** `cargo-audit` and `cargo-deny` are
+  not installed in the audit environment and no advisory database was
+  available locally, so no RustSec advisory check was performed; this
+  document makes no claim that the 57 external packages are free of
+  known vulnerabilities. Run `cargo audit` (or `cargo-deny check
+  advisories licenses`) with network access before graduation, and
+  re-check the older majors in the tree (`bincode` 1.3.3, `toml`
+  0.5.11) at that point.
 - `Cargo.lock` is gitignored, so builds resolve the newest compatible
   patch releases of `uniffi`/`camino` and their transitive trees. Before
   graduation, decide on committing a lockfile for reproducible shell
