@@ -164,8 +164,11 @@ def audit(root):
             )
         if owner == "workspace" and location != "workspace.dependencies":
             fail(f"{where}: '{name}' may only be declared in [workspace.dependencies]")
-        if name == "uniffi" and owner not in ("workspace", "wc-bindings"):
-            fail(f"{where}: 'uniffi' may only be declared by the workspace and wc-bindings")
+        if name == "uniffi":
+            if owner not in ("workspace", "wc-bindings"):
+                fail(f"{where}: 'uniffi' may only be declared by the workspace and wc-bindings")
+            if owner == "wc-bindings" and isinstance(spec, dict) and spec.get("optional"):
+                fail(f"{where}: 'uniffi' is a runtime dependency and must not be optional")
         if name == "camino":
             if owner not in ("workspace", "wc-bindings"):
                 fail(f"{where}: 'camino' may only be declared by the workspace and wc-bindings")

@@ -250,6 +250,13 @@ camino = { workspace = true, optional = true }
 """
         self.assertTrue(any("camino" in f for f in self.failures(bindings=bindings)))
 
+    def test_uniffi_optional_fails(self):
+        bindings = BINDINGS_MANIFEST.replace(
+            "uniffi.workspace = true",
+            "uniffi = { workspace = true, optional = true }",
+        )
+        self.assertTrue(any("optional" in f for f in self.failures(bindings=bindings)))
+
 
 if __name__ == "__main__":
     unittest.main()
