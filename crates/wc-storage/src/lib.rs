@@ -641,14 +641,18 @@ mod tests {
     /// 多键以乱序插入，list_keys 必须按 String 字典序（字节序）返回，
     /// 与插入顺序 / read_dir 遍历顺序无关；覆盖大小写、数字后缀
     /// （a10 < a2，非自然排序）、标点与多字节键。
-    fn check_list_keys_multi_key_sorted<S: Store>(store: &S) {
-        let expected: Vec<String> = [
+    fn multi_key_sorted_expected() -> Vec<String> {
+        [
             "A", "Z", "a", "a10", "a2", "alpha", "bravo", "charlie", "delta",
             "key-1", "key_1", "z", "\u{952e}",
         ]
         .iter()
         .map(|k| k.to_string())
-        .collect();
+        .collect()
+    }
+
+    fn check_list_keys_multi_key_sorted<S: Store>(store: &S) {
+        let expected = multi_key_sorted_expected();
         // 逆序插入，保证与期望顺序完全相反。
         for key in expected.iter().rev() {
             store.put("ns", key, key.as_bytes().to_vec()).unwrap();
@@ -682,13 +686,10 @@ mod tests {
             let store = FileStore::new(&dir).unwrap();
             check_list_keys_multi_key_sorted(&store);
         }
-        // 重开后（read_dir 顺序任意）排序结果仍一致。
+        // 重开后（read_dir 顺序任意）内容与顺序都必须与硬编码期望全等，
+        // 不只自排序比对（丢键/换键但仍有序时自排序断言会漏检）。
         let store = FileStore::new(&dir).unwrap();
-        let keys = store.list_keys("ns").unwrap();
-        let mut sorted = keys.clone();
-        sorted.sort();
-        assert_eq!(keys, sorted);
-        assert_eq!(keys.len(), 13);
+        assert_eq!(store.list_keys("ns").unwrap(), multi_key_sorted_expected());
         let _ = fs::remove_dir_all(&dir);
     }
 }
