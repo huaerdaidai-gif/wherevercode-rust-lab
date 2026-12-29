@@ -135,3 +135,19 @@ impl<W: Write> FrameWriter<W> {
         self.inner
     }
 }
+
+impl<R: Read> std::fmt::Debug for FrameReader<R> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FrameReader")
+            .field("buffered_bytes", &self.buf.len())
+            .field("eof", &self.eof)
+            .field("skipped_bytes", &self.skipped)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<W: Write> std::fmt::Debug for FrameWriter<W> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FrameWriter").finish_non_exhaustive()
+    }
+}

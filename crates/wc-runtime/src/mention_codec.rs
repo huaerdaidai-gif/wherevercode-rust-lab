@@ -63,12 +63,12 @@ pub fn decode_mention(bytes: &[u8]) -> Result<MentionSignal, RuntimeError> {
 }
 
 pub(crate) struct Cursor<'a> {
-    pub bytes: &'a [u8],
-    pub pos: usize,
+    pub(crate) bytes: &'a [u8],
+    pub(crate) pos: usize,
 }
 
 impl Cursor<'_> {
-    pub fn take(&mut self, n: usize) -> Result<&[u8], RuntimeError> {
+    pub(crate) fn take(&mut self, n: usize) -> Result<&[u8], RuntimeError> {
         let end = self
             .pos
             .checked_add(n)
@@ -80,17 +80,17 @@ impl Cursor<'_> {
         self.pos = end;
         Ok(slice)
     }
-    pub fn u32(&mut self) -> Result<u32, RuntimeError> {
+    pub(crate) fn u32(&mut self) -> Result<u32, RuntimeError> {
         let b = self.take(4)?;
         Ok(u32::from_le_bytes(b.try_into().expect("4 bytes")))
     }
-    pub fn u64(&mut self) -> Result<u64, RuntimeError> {
+    pub(crate) fn u64(&mut self) -> Result<u64, RuntimeError> {
         let b = self.take(8)?;
         Ok(u64::from_le_bytes(b.try_into().expect("8 bytes")))
     }
     /// One u32-LE-length-prefixed UTF-8 identifier, capped at
     /// [`MAX_ID_LEN`] before allocating.
-    pub fn string(&mut self) -> Result<String, RuntimeError> {
+    pub(crate) fn string(&mut self) -> Result<String, RuntimeError> {
         let len = self.u32()? as usize;
         if len > MAX_ID_LEN {
             return Err(RuntimeError::CorruptInbox("identifier too long"));
