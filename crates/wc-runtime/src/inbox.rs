@@ -102,11 +102,27 @@ impl<S: Store> ChannelInbox<S> {
 
     /// Offer one dedup key. `Fresh` is returned only after the new
     /// ledger is persisted; if persisting fails the in-memory
-    /// insert is rolled back and the error returned, so a retry
-    /// can still deliver the signal exactly once.
+    /// insert is rolled back and the error returned, so the caller
+    /// may retry the offer. A new key beyond the stored record's
+    /// key limit is refused with [`RuntimeError::InboxFull`]
+    /// before anything is persisted (existing keys still return
+    /// `Duplicate` at the limit), so the ledger can never be
+    /// written in a state [`Self::open`] would reject.
+    ///
+    /// This is persistent deduplication, not end-to-end
+    /// exactly-once delivery: the dedup record and the caller's
+    /// actual dispatch are not one transaction. A crash after the
+    /// record persists but before the caller dispatches leaves the
+    /// key recorded, so a later offer reports `Duplicate` even
+    /// though the signal may never have been dispatched.
     pub fn offer(&mut self, key: DedupKey) -> Result<DedupVerdict, RuntimeError> {
         if self.ledger.contains(&key) {
             return Ok(DedupVerdict::Duplicate);
+        }
+        if self.keys.len() >= MAX_LEDGER_KEYS {
+            return Err(RuntimeError::InboxFull {
+                limit: MAX_LEDGER_KEYS,
+            });
         }
         let tuple = (
             key.channel_id().to_owned(),

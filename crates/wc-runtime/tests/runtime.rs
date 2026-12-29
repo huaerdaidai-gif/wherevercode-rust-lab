@@ -3,7 +3,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use wc_channel::{DedupVerdict, MentionSignal};
+use wc_channel::{DedupKey, DedupVerdict, MentionSignal};
 use wc_protocol::{Frame, MessageType};
 use wc_runtime::{
     decode_mention, encode_mention, ChannelInbox, FrameReader, FrameWriter, PersistentAudit,
@@ -220,7 +220,7 @@ impl Store for FlakyStore {
 }
 
 #[test]
-fn failed_persist_rolls_back_so_retry_delivers_once() {
+fn failed_persist_rolls_back_so_retry_is_fresh() {
     let mention =
         MentionSignal::new("chan-1", "msg-1", "muse", vec!["chatgpt".into()], 42).unwrap();
     let store = FlakyStore {
@@ -238,6 +238,47 @@ fn failed_persist_rolls_back_so_retry_delivers_once() {
         inbox.offer_mention(&mention, "chatgpt").unwrap(),
         DedupVerdict::Duplicate
     );
+}
+
+#[test]
+fn inbox_ledger_limit_is_enforced_on_write_not_just_read() {
+    // Seed a stored WCD1 ledger one key below the 1,000,000 read
+    // limit, directly as bytes (offering that many keys one by one
+    // would re-encode the whole record each time).
+    const LIMIT: usize = 1_000_000;
+    let mut bytes = Vec::with_capacity(24_000_000);
+    bytes.extend_from_slice(b"WCD1");
+    bytes.extend_from_slice(&((LIMIT - 1) as u32).to_le_bytes());
+    for i in 0..LIMIT - 1 {
+        for field in ["c".to_owned(), format!("m{i}"), "s".to_owned()] {
+            bytes.extend_from_slice(&(field.len() as u32).to_le_bytes());
+            bytes.extend_from_slice(field.as_bytes());
+        }
+    }
+    let store = MemoryStore::new();
+    store.put("runtime-inbox", "dedup-ledger", bytes).unwrap();
+    let mut inbox = ChannelInbox::open(store).unwrap();
+    assert_eq!(inbox.len(), LIMIT - 1);
+    // The last key within the limit persists and reopens.
+    let last = DedupKey::new("c", "m-last", "s").unwrap();
+    assert_eq!(inbox.offer(last.clone()).unwrap(), DedupVerdict::Fresh);
+    assert_eq!(inbox.len(), LIMIT);
+    let store = inbox.into_store();
+    let mut inbox = ChannelInbox::open(store).unwrap();
+    assert_eq!(inbox.len(), LIMIT);
+    // Existing keys still report Duplicate at the limit.
+    assert_eq!(inbox.offer(last).unwrap(), DedupVerdict::Duplicate);
+    // A new key beyond the limit fails before persisting, and the
+    // original ledger still reopens intact.
+    let over = DedupKey::new("c", "m-over", "s").unwrap();
+    match inbox.offer(over) {
+        Err(RuntimeError::InboxFull { limit }) => assert_eq!(limit, LIMIT),
+        other => panic!("expected InboxFull, got {other:?}"),
+    }
+    assert_eq!(inbox.len(), LIMIT);
+    let store = inbox.into_store();
+    let inbox = ChannelInbox::open(store).unwrap();
+    assert_eq!(inbox.len(), LIMIT);
 }
 
 #[test]

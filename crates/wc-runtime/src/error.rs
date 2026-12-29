@@ -26,6 +26,11 @@ pub enum RuntimeError {
     CorruptAudit { primary: String, backup: String },
     /// Stored inbox bytes did not parse. Nothing was overwritten.
     CorruptInbox(&'static str),
+    /// The dedup ledger already holds the maximum number of keys
+    /// the stored record may contain; a new key was refused before
+    /// persisting, so memory and disk are unchanged. Existing keys
+    /// still report `Duplicate`.
+    InboxFull { limit: usize },
     /// A decoded mention failed channel validation.
     Signal(SignalError),
     /// EOF arrived in the middle of a frame.
@@ -47,6 +52,9 @@ impl fmt::Display for RuntimeError {
                 )
             }
             Self::CorruptInbox(why) => write!(f, "corrupt inbox: {why}"),
+            Self::InboxFull { limit } => {
+                write!(f, "inbox dedup ledger full: {limit} keys")
+            }
             Self::Signal(e) => write!(f, "signal error: {e}"),
             Self::TruncatedFrame { needed, have } => {
                 write!(
