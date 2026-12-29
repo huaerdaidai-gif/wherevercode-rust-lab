@@ -20,7 +20,7 @@
 
 use std::collections::HashSet;
 use std::fmt;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use wc_audit::AuditLog;
 
 /// Package id of our own app: its controls are directly tappable.
@@ -35,12 +35,21 @@ pub const MAX_TIMEOUT_MS: u64 = 120_000;
 /// What the hand is asked to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
-    Tap { x: u32, y: u32 },
-    InputText { text: String },
-    OpenApp { package: String },
+    Tap {
+        x: u32,
+        y: u32,
+    },
+    InputText {
+        text: String,
+    },
+    OpenApp {
+        package: String,
+    },
     Screenshot,
     /// A labelled control activation, e.g. a button by its text.
-    ActivateControl { label: String },
+    ActivateControl {
+        label: String,
+    },
 }
 
 /// How risky an action is in its target app.
@@ -126,11 +135,15 @@ pub enum HandError {
     TextTooLong,
     ControlCharInText,
     TimeoutOutOfRange,
+    InvalidField(&'static str),
     ExecutorFailed(String),
     AuditFailed(String),
     /// Executor returned after the command deadline. The late
     /// report is never surfaced as success.
-    Timeout { timeout_ms: u64, elapsed_ms: u64 },
+    Timeout {
+        timeout_ms: u64,
+        elapsed_ms: u64,
+    },
 }
 
 impl fmt::Display for HandError {
@@ -143,6 +156,7 @@ impl fmt::Display for HandError {
             HandError::TimeoutOutOfRange => {
                 write!(f, "timeout outside 1..={MAX_TIMEOUT_MS} ms")
             }
+            HandError::InvalidField(name) => write!(f, "command field {name} is invalid"),
             HandError::ExecutorFailed(msg) => write!(f, "executor failed: {msg}"),
             HandError::AuditFailed(msg) => write!(f, "audit append failed: {msg}"),
             HandError::Timeout {
@@ -162,6 +176,12 @@ impl std::error::Error for HandError {}
 pub fn validate(cmd: &Command) -> Result<(), HandError> {
     if cmd.id.trim().is_empty() {
         return Err(HandError::EmptyField("id"));
+    }
+    // The id is embedded in audit details as "{id}: ..." and the
+    // executed-id set is rebuilt from those records after restore,
+    // so the separator and control characters are not allowed in it.
+    if cmd.id.contains(": ") || cmd.id.chars().any(|c| c.is_control()) {
+        return Err(HandError::InvalidField("id"));
     }
     if cmd.actor.trim().is_empty() {
         return Err(HandError::EmptyField("actor"));
@@ -205,17 +225,26 @@ pub fn validate(cmd: &Command) -> Result<(), HandError> {
 }
 
 /// Deterministic deadline check for one execution: finishing
-/// exactly at the limit is in time, one millisecond over is a
-/// timeout. `submit` measures the executor with `Instant` and
-/// applies this check before any success is reported.
-pub fn ensure_within_timeout(cmd: &Command, elapsed_ms: u64) -> Result<(), HandError> {
-    if elapsed_ms > cmd.timeout_ms {
+/// exactly at the limit is in time, anything over it -- even by
+/// less than a millisecond -- is a timeout. The comparison is on
+/// the full `Duration`, never on truncated whole milliseconds;
+/// `elapsed_ms` in the error is rounded up. `submit` measures the
+/// executor with `Instant` and applies this check before any
+/// success is reported.
+pub fn ensure_within_timeout_duration(cmd: &Command, elapsed: Duration) -> Result<(), HandError> {
+    if elapsed > Duration::from_millis(cmd.timeout_ms) {
+        let elapsed_ms = u64::try_from(elapsed.as_nanos().div_ceil(1_000_000)).unwrap_or(u64::MAX);
         return Err(HandError::Timeout {
             timeout_ms: cmd.timeout_ms,
             elapsed_ms,
         });
     }
     Ok(())
+}
+
+/// Whole-millisecond form of [`ensure_within_timeout_duration`].
+pub fn ensure_within_timeout(cmd: &Command, elapsed_ms: u64) -> Result<(), HandError> {
+    ensure_within_timeout_duration(cmd, Duration::from_millis(elapsed_ms))
 }
 
 /// The approval gate. Pure and fail-closed: unknown or invalid input
@@ -290,12 +319,18 @@ pub struct HandEngine {
     /// Set when execution happened but its audit record failed, or
     /// any audit append failed after a state change. Never silent.
     audit_degraded: bool,
-    /// Ids that already executed successfully (or executed but
-    /// whose audit record failed): resubmitting one is denied
-    /// instead of executing twice. NeedsConfirmation / Denied /
+    /// Ids that already executed (successfully, late, with an
+    /// executor-reported timeout, or executed but whose audit
+    /// record failed): resubmitting one is denied instead of
+    /// executing twice. NeedsConfirmation / Denied / plain
     /// executor-failed commands are not recorded, so a confirmed
-    /// or retried submission still runs.
+    /// or retried submission still runs. Rebuilt from the audit
+    /// log on [`HandEngine::restore`].
     executed_ids: HashSet<String>,
+    /// Set when a restored audit log fails its integrity check
+    /// (chain or anchor): submit/reset fail closed until the
+    /// operator restores a trustworthy log.
+    audit_untrusted: bool,
 }
 
 impl HandEngine {
@@ -322,15 +357,50 @@ impl HandEngine {
 
     /// Restore from a persisted log plus its anchor. A log whose
     /// tail was deleted still verifies as a chain, but fails
-    /// [`HandEngine::verify_audit`] against the anchor.
+    /// [`HandEngine::verify_audit`] against the anchor; such an
+    /// untrusted log makes submit/reset fail closed.
+    ///
+    /// The executed-id dedup set is rebuilt from the audit
+    /// records: `hand_executed` ids, `hand_failed` ids whose
+    /// failure was a timeout (side effects uncertain), and ids
+    /// with a dangling `hand_allowed` and no outcome record
+    /// (executed but unrecorded, or a crash mid-execution) all
+    /// stay denied after restore instead of replaying.
     pub fn restore(audit: AuditLog, anchor_len: usize, anchor_head: u64, stopped: bool) -> Self {
+        let trusted =
+            audit.len() == anchor_len && audit.head_hash() == anchor_head && audit.verify().is_ok();
+        let mut executed_ids: HashSet<String> = HashSet::new();
+        let mut pending_allowed: HashSet<String> = HashSet::new();
+        for entry in audit.entries() {
+            let Some((id, rest)) = entry.detail().split_once(": ") else {
+                continue;
+            };
+            match entry.action() {
+                "hand_allowed" => {
+                    pending_allowed.insert(id.to_string());
+                }
+                "hand_executed" => {
+                    pending_allowed.remove(id);
+                    executed_ids.insert(id.to_string());
+                }
+                "hand_failed" => {
+                    pending_allowed.remove(id);
+                    if rest.starts_with("execution timed out after ") {
+                        executed_ids.insert(id.to_string());
+                    }
+                }
+                _ => {}
+            }
+        }
+        executed_ids.extend(pending_allowed);
         HandEngine {
             stopped,
             audit,
             anchor_len,
             anchor_head,
-            audit_degraded: false,
-            executed_ids: HashSet::new(),
+            audit_degraded: !trusted,
+            executed_ids,
+            audit_untrusted: !trusted,
         }
     }
 
@@ -352,9 +422,20 @@ impl HandEngine {
     }
 
     pub fn reset_stop(&mut self, at_ms: i64, actor: &str) -> Result<(), HandError> {
+        if self.audit_untrusted {
+            return Err(HandError::AuditFailed(
+                "restored audit log failed integrity check".to_string(),
+            ));
+        }
         // Fail-closed: audit first; an audit failure keeps the
         // emergency stop latched, never releases it unrecorded.
-        self.record(at_ms, actor, "emergency_stop_reset", "hand", "latch cleared")?;
+        self.record(
+            at_ms,
+            actor,
+            "emergency_stop_reset",
+            "hand",
+            "latch cleared",
+        )?;
         self.stopped = false;
         Ok(())
     }
@@ -408,6 +489,11 @@ impl HandEngine {
         cmd: &Command,
         executor: &mut E,
     ) -> Result<Outcome, HandError> {
+        if self.audit_untrusted {
+            return Err(HandError::AuditFailed(
+                "restored audit log failed integrity check".to_string(),
+            ));
+        }
         let decision = decide(cmd, self.stopped);
         match decision {
             Decision::Denied(reason) => {
@@ -448,17 +534,9 @@ impl HandEngine {
                         // It ran: never execute this id again, even
                         // if the report is late or unrecordable.
                         self.executed_ids.insert(cmd.id.clone());
-                        let elapsed_ms =
-                            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-                        if let Err(err) = ensure_within_timeout(cmd, elapsed_ms) {
+                        if let Err(err) = ensure_within_timeout_duration(cmd, started.elapsed()) {
                             if self
-                                .record(
-                                    at_ms,
-                                    &cmd.actor,
-                                    "hand_failed",
-                                    &cmd.id,
-                                    &err.to_string(),
-                                )
+                                .record(at_ms, &cmd.actor, "hand_failed", &cmd.id, &err.to_string())
                                 .is_err()
                             {
                                 self.audit_degraded = true;
@@ -476,6 +554,12 @@ impl HandEngine {
                         Ok(Outcome::Executed(report))
                     }
                     Err(err) => {
+                        // A timeout does not prove the side effect
+                        // never happened: dedupe it fail-closed.
+                        // Plain executor failures stay retryable.
+                        if matches!(err, HandError::Timeout { .. }) {
+                            self.executed_ids.insert(cmd.id.clone());
+                        }
                         // Executor errors surface, never swallowed; the
                         // failure itself is audited best-effort.
                         if self
@@ -561,7 +645,10 @@ mod tests {
     #[test]
     fn emergency_stop_denies_everything_until_reset() {
         let mut engine = HandEngine::new();
-        let mut exec = MockExecutor { calls: 0, fail: false };
+        let mut exec = MockExecutor {
+            calls: 0,
+            fail: false,
+        };
         engine.emergency_stop(1000, "feng").expect("stop");
         let c = cmd(Target::own_app(), Risk::Normal, true);
         assert_eq!(
@@ -581,9 +668,15 @@ mod tests {
     #[test]
     fn invalid_commands_denied_and_never_executed() {
         let mut engine = HandEngine::new();
-        let mut exec = MockExecutor { calls: 0, fail: false };
+        let mut exec = MockExecutor {
+            calls: 0,
+            fail: false,
+        };
         let mut c = cmd(Target::own_app(), Risk::Normal, true);
-        c.action = Action::Tap { x: MAX_COORD + 1, y: 0 };
+        c.action = Action::Tap {
+            x: MAX_COORD + 1,
+            y: 0,
+        };
         assert_eq!(
             engine.submit(1000, &c, &mut exec),
             Ok(Outcome::Denied(DenyReason::InvalidCommand))
@@ -601,13 +694,24 @@ mod tests {
     #[test]
     fn executor_failure_surfaces_and_is_audited() {
         let mut engine = HandEngine::new();
-        let mut exec = MockExecutor { calls: 0, fail: true };
+        let mut exec = MockExecutor {
+            calls: 0,
+            fail: true,
+        };
         let c = cmd(Target::own_app(), Risk::Normal, true);
         assert_eq!(
             engine.submit(1000, &c, &mut exec),
             Err(HandError::ExecutorFailed("device offline".to_string()))
         );
-        assert_eq!(engine.audit().entries().iter().filter(|e| e.action() == "hand_failed").count(), 1);
+        assert_eq!(
+            engine
+                .audit()
+                .entries()
+                .iter()
+                .filter(|e| e.action() == "hand_failed")
+                .count(),
+            1
+        );
         assert!(engine.verify_audit());
     }
 
@@ -621,7 +725,10 @@ mod tests {
             Err(HandError::AuditFailed(_))
         ));
         assert!(engine.is_stopped());
-        let mut exec = MockExecutor { calls: 0, fail: false };
+        let mut exec = MockExecutor {
+            calls: 0,
+            fail: false,
+        };
         let c = cmd(Target::own_app(), Risk::Normal, true);
         assert_eq!(
             engine.submit(1002, &c, &mut exec),
@@ -647,7 +754,10 @@ mod tests {
         assert_eq!(decide(&own, false), Decision::Allow);
         // Unconfirmed cross-app launch never reaches the executor.
         let mut engine = HandEngine::new();
-        let mut exec = MockExecutor { calls: 0, fail: false };
+        let mut exec = MockExecutor {
+            calls: 0,
+            fail: false,
+        };
         let mut unconfirmed = cmd(other_app(), Risk::Normal, false);
         unconfirmed.action = Action::OpenApp {
             package: "com.example.other".to_string(),
@@ -671,7 +781,10 @@ mod tests {
         assert_eq!(decide(&c, false), Decision::NeedsConfirmation);
         // Unconfirmed cross-app launch never reaches the executor.
         let mut engine = HandEngine::new();
-        let mut exec = MockExecutor { calls: 0, fail: false };
+        let mut exec = MockExecutor {
+            calls: 0,
+            fail: false,
+        };
         assert_eq!(
             engine.submit(1000, &c, &mut exec),
             Ok(Outcome::NeedsConfirmation)
@@ -700,7 +813,10 @@ mod tests {
         };
         assert_eq!(decide(&mismatched, false), Decision::Allow);
         let mut engine2 = HandEngine::new();
-        let mut exec2 = MockExecutor { calls: 0, fail: false };
+        let mut exec2 = MockExecutor {
+            calls: 0,
+            fail: false,
+        };
         assert_eq!(
             engine2.submit(1002, &mismatched, &mut exec2),
             Ok(Outcome::Executed("done".to_string()))
@@ -725,7 +841,10 @@ mod tests {
         };
         assert_eq!(decide(&claimed, false), Decision::NeedsConfirmation);
         let mut engine = HandEngine::new();
-        let mut exec = MockExecutor { calls: 0, fail: false };
+        let mut exec = MockExecutor {
+            calls: 0,
+            fail: false,
+        };
         assert_eq!(
             engine.submit(1000, &claimed, &mut exec),
             Ok(Outcome::NeedsConfirmation)
@@ -762,7 +881,10 @@ mod tests {
         };
         assert_eq!(decide(&c, false), Decision::Allow);
         let mut engine = HandEngine::new();
-        let mut exec = MockExecutor { calls: 0, fail: false };
+        let mut exec = MockExecutor {
+            calls: 0,
+            fail: false,
+        };
         assert_eq!(
             engine.submit(1000, &c, &mut exec),
             Ok(Outcome::Executed("done".to_string()))
@@ -777,7 +899,10 @@ mod tests {
         };
         assert_eq!(decide(&reverse, false), Decision::NeedsConfirmation);
         let mut engine2 = HandEngine::new();
-        let mut exec2 = MockExecutor { calls: 0, fail: false };
+        let mut exec2 = MockExecutor {
+            calls: 0,
+            fail: false,
+        };
         assert_eq!(
             engine2.submit(1001, &reverse, &mut exec2),
             Ok(Outcome::NeedsConfirmation)
