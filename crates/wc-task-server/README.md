@@ -27,4 +27,3 @@ cargo clippy -p wc-task-server --all-targets -- -D warnings
 ```
 
 License: Apache-2.0
-

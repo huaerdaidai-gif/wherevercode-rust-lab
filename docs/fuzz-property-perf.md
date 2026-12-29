@@ -96,4 +96,3 @@ directory that is removed afterwards.
 CI (`.github/workflows/rust.yml`) runs the benches on Linux,
 macOS and Windows after fmt/test/clippy/doc, as a smoke gate that
 the targets build, run and keep their checksums.
-

@@ -17,4 +17,3 @@ wc-task-server = { path = "../wc-task-server" }
 
 [lints]
 workspace = true
-

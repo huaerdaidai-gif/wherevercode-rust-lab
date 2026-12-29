@@ -24,4 +24,3 @@ needs nightly plus a new dependency tree the audit gate
 forbids); feedback is outcome-class novelty. Runs are
 deterministic per seed, so CI replays the same mutants on
 Linux, macOS and Windows. Real-device verification NOT_RUN.
-
