@@ -39,6 +39,23 @@ pub enum TaskState {
 }
 
 impl TaskState {
+    /// Every variant, in wire order. Completeness tests iterate this list
+    /// so a new variant cannot ship without wire/error coverage; it is a
+    /// Rust-side helper and is not itself exported across the FFI boundary.
+    pub const ALL: [Self; 11] = [
+        Self::Pending,
+        Self::Running,
+        Self::Succeeded,
+        Self::Failed,
+        Self::Cancelled,
+        Self::Queued,
+        Self::Claimed,
+        Self::Reviewing,
+        Self::Approved,
+        Self::NeedsDecision,
+        Self::Done,
+    ];
+
     /// Return the stable wire representation used at the FFI boundary.
     pub fn to_i32(self) -> i32 {
         self as i32
@@ -72,6 +89,29 @@ impl TaskState {
     /// [`BindingError::InvalidTaskState`] instead of a guessed mapping.
     pub fn to_core(self) -> Result<wc_task_core::State, BindingError> {
         wc_task_core::State::try_from(self)
+    }
+
+    /// Canonical `wc-task-core` wire name (for example `"needs_decision"`).
+    ///
+    /// Legacy shell variants have no core name and return
+    /// [`BindingError::InvalidTaskState`]; shells must not invent names
+    /// for them, because persisted names are parsed back by
+    /// [`TaskState::parse_name`].
+    pub fn name(self) -> Result<String, BindingError> {
+        self.to_core().map(|state| state.as_str().to_owned())
+    }
+
+    /// Parse a canonical `wc-task-core` wire name back to a state.
+    ///
+    /// Matching is exact, delegating to `wc-task-core`: case, surrounding
+    /// whitespace, embedded NUL and non-ASCII input are rejected with
+    /// [`BindingError::InvalidTaskState`], never trimmed or normalised.
+    /// The offending input is not echoed in the error, so untrusted
+    /// strings cannot leak into shell logs through this path.
+    pub fn parse_name(name: &str) -> Result<Self, BindingError> {
+        wc_task_core::State::parse(name)
+            .map(Self::from)
+            .map_err(|_| BindingError::InvalidTaskState)
     }
 }
 
@@ -119,6 +159,10 @@ pub enum TaskKind {
 }
 
 impl TaskKind {
+    /// Every variant, in wire order (Rust-side completeness helper, not
+    /// exported across the FFI boundary).
+    pub const ALL: [Self; 3] = [Self::Work, Self::Review, Self::Pack];
+
     /// Return the stable wire representation used at the FFI boundary.
     pub fn to_i32(self) -> i32 {
         self as i32
@@ -152,5 +196,55 @@ impl From<TaskKind> for wc_task_core::Kind {
             TaskKind::Review => Self::Review,
             TaskKind::Pack => Self::Pack,
         }
+    }
+}
+
+/// Value snapshot of a task's kind and state, copied across the FFI
+/// boundary by value (UniFFI record).
+///
+/// Ownership: a snapshot is plain data. The shell owns its copy, may
+/// persist `kind`/`state` wire values, and passes the whole snapshot back
+/// to `CoreHandle::apply_task_transition` to advance it; no Rust memory
+/// is borrowed, retained, or freed by the shell, and mutating a shell-side
+/// copy never mutates Rust state. This mirrors `wc-task-core`'s
+/// encapsulated `Task` value without exposing a second stateful object:
+/// the core offers no rehydration constructor for arbitrary states, so
+/// applying a snapshot validates through the same core transition table
+/// instead of reconstructing a `Task`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct TaskSnapshot {
+    pub kind: TaskKind,
+    pub state: TaskState,
+}
+
+impl TaskSnapshot {
+    /// Snapshot of a freshly queued task, mirroring
+    /// `wc-task-core`'s `Task::queued`.
+    pub fn queued(kind: TaskKind) -> Self {
+        Self {
+            kind,
+            state: TaskState::from(wc_task_core::Task::queued(kind.into()).state()),
+        }
+    }
+
+    /// Advance this snapshot by one contract action, returning the next
+    /// snapshot and leaving `self` unchanged (value semantics: the caller
+    /// decides whether to keep the result).
+    ///
+    /// A legacy shell state with no core counterpart returns
+    /// [`BindingError::InvalidTaskState`]; an illegal action for this
+    /// kind/state returns [`BindingError::InvalidTransition`]. The
+    /// rejection detail carried by the core `TransitionError`
+    /// (kind/from/action) is intentionally not exported: the shell
+    /// already holds all three inputs, and echoing the untrusted action
+    /// string back would add a log-injection path for no new information.
+    pub fn apply(self, action: &str) -> Result<Self, BindingError> {
+        let from = self.state.to_core()?;
+        let next = wc_task_core::transition(self.kind.into(), Some(from), action)
+            .ok_or(BindingError::InvalidTransition)?;
+        Ok(Self {
+            kind: self.kind,
+            state: TaskState::from(next),
+        })
     }
 }

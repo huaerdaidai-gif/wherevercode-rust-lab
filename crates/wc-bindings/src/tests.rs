@@ -272,3 +272,84 @@ fn core_calls_reject_closed_handle() {
         Err(BindingError::HandleClosed)
     );
 }
+
+#[test]
+fn all_lists_are_complete_unique_and_contiguous() {
+    // The ALL lists are the completeness contract: every variant appears
+    // exactly once, in wire order, with no gaps a shell could fall into.
+    for (index, state) in TaskState::ALL.iter().enumerate() {
+        assert_eq!(state.to_i32(), index as i32);
+        assert_eq!(TaskState::try_from_i32(index as i32), Ok(*state));
+    }
+    for (index, kind) in TaskKind::ALL.iter().enumerate() {
+        assert_eq!(kind.to_i32(), index as i32);
+        assert_eq!(TaskKind::try_from_i32(index as i32), Ok(*kind));
+    }
+    for (index, state) in HandleState::ALL.iter().enumerate() {
+        assert_eq!(state.to_i32(), index as i32);
+        assert_eq!(HandleState::try_from_i32(index as i32), Ok(*state));
+    }
+    for (index, code) in BindingErrorCode::ALL.iter().enumerate() {
+        assert_eq!(code.to_i32(), index as i32);
+        assert_eq!(BindingErrorCode::from_i32(index as i32), Ok(*code));
+    }
+    // Every BindingError maps to a distinct non-Ok code, and Ok has no
+    // BindingError counterpart.
+    let mut codes: Vec<i32> = BindingError::ALL.iter().map(|e| e.code_i32()).collect();
+    codes.sort_unstable();
+    codes.dedup();
+    assert_eq!(codes.len(), BindingError::ALL.len());
+    assert!(!codes.contains(&BindingErrorCode::Ok.to_i32()));
+    for error in BindingError::ALL {
+        assert_eq!(
+            BindingErrorCode::from_i32(error.code_i32()),
+            Ok(error.code())
+        );
+        assert!(!error.to_string().is_empty());
+    }
+}
+
+#[test]
+fn wire_parsers_reject_out_of_range_extremes() {
+    for value in [i32::MIN, -1, 11, 42, i32::MAX] {
+        assert_eq!(
+            TaskState::try_from_i32(value),
+            Err(BindingError::InvalidTaskState)
+        );
+    }
+    for value in [i32::MIN, -1, 3, i32::MAX] {
+        assert_eq!(
+            TaskKind::try_from_i32(value),
+            Err(BindingError::InvalidArgument)
+        );
+    }
+    for value in [i32::MIN, -1, 2, i32::MAX] {
+        assert_eq!(
+            HandleState::try_from_i32(value),
+            Err(BindingError::InvalidArgument)
+        );
+    }
+    for value in [i32::MIN, -1, 8, i32::MAX] {
+        assert_eq!(
+            BindingErrorCode::from_i32(value),
+            Err(BindingError::InvalidArgument)
+        );
+    }
+}
+
+#[test]
+fn poisoned_lifecycle_mutex_maps_to_invalid_handle() {
+    // A panic while holding the lifecycle lock must surface as a
+    // structured error on every later call, never as a panic across the
+    // FFI boundary or a silently half-closed handle.
+    let handle = CoreHandle::new().expect("id available");
+    handle.poison_lifecycle_for_test();
+    assert_eq!(handle.handle_id(), Err(BindingError::InvalidHandle));
+    assert_eq!(handle.state(), Err(BindingError::InvalidHandle));
+    assert_eq!(handle.close(), Err(BindingError::InvalidHandle));
+    assert_eq!(handle.health_check(), Err(BindingError::InvalidHandle));
+    assert_eq!(
+        handle.validate_task_transition(TaskKind::Work, None, "start_task".into()),
+        Err(BindingError::InvalidHandle)
+    );
+}
