@@ -5,7 +5,8 @@ Each case builds a minimal synthetic workspace in a temp directory and runs
 the audit against it: the clean baseline must pass, and every known bypass
 (target-specific dependency tables, forged wc-* names, wrong internal paths,
 git dependencies, patch/replace, non-optional camino, missing bindgen gate,
-hand-written unsafe) must fail.
+hand-written unsafe, `package` renames hiding behind an allowlisted key, and
+explicit registry sources) must fail.
 """
 
 import importlib.util
@@ -155,40 +156,57 @@ serde = { path = "vendor/serde" }
             any("unsafe" in f for f in self.failures(lib_rs="pub unsafe fn f() {}\n"))
         )
 
-    def test_package_alias_impersonating_uniffi_fails(self):
+    def test_missing_lint_inheritance_fails(self):
+        wc_a = WC_A_MANIFEST.replace("[lints]\nworkspace = true\n", "")
+        self.assertTrue(any("lints" in f for f in self.failures(wc_a=wc_a)))
+
+    def test_workspace_package_alias_fails(self):
         root = ROOT_MANIFEST.replace(
             'uniffi = "0.28"', 'uniffi = { package = "other-crate", version = "0.28" }'
         )
-        self.assertTrue(
-            any("package" in f for f in self.failures(root_manifest=root))
-        )
+        self.assertTrue(any("package" in f for f in self.failures(root_manifest=root)))
 
-    def test_package_alias_impersonating_camino_fails(self):
+    def test_member_package_alias_fails(self):
         bindings = BINDINGS_MANIFEST.replace(
             "camino = { workspace = true, optional = true }",
             'camino = { package = "other-crate", workspace = true, optional = true }',
         )
         self.assertTrue(any("package" in f for f in self.failures(bindings=bindings)))
 
-    def test_registry_source_fails(self):
-        root = ROOT_MANIFEST.replace(
-            'uniffi = "0.28"',
-            'uniffi = { version = "0.28", registry = "evil-registry" }',
-        )
-        self.assertTrue(
-            any("registry" in f for f in self.failures(root_manifest=root))
-        )
-
-    def test_registry_index_source_fails(self):
+    def test_target_specific_package_alias_fails(self):
         wc_a = WC_A_MANIFEST + """
 [target.'cfg(unix)'.dependencies]
-uniffi = { workspace = true, registry-index = "https://example.invalid/index" }
+uniffi = { package = "other-crate", version = "0.28" }
+"""
+        self.assertTrue(any("package" in f for f in self.failures(wc_a=wc_a)))
+
+    def test_internal_package_alias_fails(self):
+        bindings = BINDINGS_MANIFEST.replace(
+            "wc-a.workspace = true",
+            'wc-a = { package = "other-crate", path = "../wc-a" }',
+        )
+        self.assertTrue(any("package" in f for f in self.failures(bindings=bindings)))
+
+    def test_workspace_registry_source_fails(self):
+        root = ROOT_MANIFEST.replace(
+            'uniffi = "0.28"',
+            'uniffi = { version = "0.28", registry = "my-registry" }',
+        )
+        self.assertTrue(any("registry" in f for f in self.failures(root_manifest=root)))
+
+    def test_workspace_registry_index_source_fails(self):
+        root = ROOT_MANIFEST.replace(
+            'camino = "1"',
+            'camino = { version = "1", registry-index = "sparse+https://example.invalid/index/" }',
+        )
+        self.assertTrue(any("registry" in f for f in self.failures(root_manifest=root)))
+
+    def test_target_specific_registry_source_fails(self):
+        wc_a = WC_A_MANIFEST + """
+[target.'cfg(unix)'.dev-dependencies]
+camino = { version = "1", registry = "my-registry" }
 """
         self.assertTrue(any("registry" in f for f in self.failures(wc_a=wc_a)))
-
-    def test_missing_lint_inheritance_fails(self):
-        wc_a = WC_A_MANIFEST.replace("[lints]\nworkspace = true\n", "")
-        self.assertTrue(any("lints" in f for f in self.failures(wc_a=wc_a)))
 
 
 if __name__ == "__main__":
