@@ -236,6 +236,135 @@ fn fnv1a64_update(mut hash: u64, bytes: &[u8]) -> u64 {
     hash
 }
 
+
+/// Why a checkpoint check failed: the chain itself is broken, or it does
+/// not end where the caller recorded it should (truncation / extension).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckpointError {
+    /// [`AuditLog::verify`] failed at this expected `seq`.
+    BrokenChain(u64),
+    /// Entry count differs from the recorded checkpoint.
+    LengthMismatch { expected: usize, actual: usize },
+    /// Head hash differs from the recorded checkpoint.
+    HeadMismatch { expected: u64, actual: u64 },
+}
+
+impl AuditLog {
+    /// Verify the chain and that it ends exactly at a recorded
+    /// checkpoint (`expected_len`, `expected_head`). Plain
+    /// [`AuditLog::verify`] cannot detect truncation: a prefix of a
+    /// valid chain is itself valid. Recording `(len, head_hash)`
+    /// out-of-band and checking it here detects dropped tail entries
+    /// and appended forgeries alike.
+    pub fn verify_checkpoint(
+        &self,
+        expected_len: usize,
+        expected_head: u64,
+    ) -> Result<(), CheckpointError> {
+        self.verify().map_err(CheckpointError::BrokenChain)?;
+        if self.len() != expected_len {
+            return Err(CheckpointError::LengthMismatch {
+                expected: expected_len,
+                actual: self.len(),
+            });
+        }
+        if self.head_hash() != expected_head {
+            return Err(CheckpointError::HeadMismatch {
+                expected: expected_head,
+                actual: self.head_hash(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Serialize the whole log: magic `WCA1`, entry count (u64 LE),
+    /// then per entry `seq`/`at`/`prev_hash`/`hash` (u64 LE each) and
+    /// `actor`/`action`/`detail` as u64 LE length + UTF-8 bytes.
+    /// [`AuditLog::from_bytes`] is the strict inverse.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"WCA1");
+        out.extend_from_slice(&(self.entries.len() as u64).to_le_bytes());
+        for e in &self.entries {
+            for v in [e.seq, e.at, e.prev_hash, e.hash] {
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+            for f in [&e.actor, &e.action, &e.detail] {
+                out.extend_from_slice(&(f.len() as u64).to_le_bytes());
+                out.extend_from_slice(f.as_bytes());
+            }
+        }
+        out
+    }
+
+    /// Parse bytes produced by [`AuditLog::to_bytes`]. Strict: bad
+    /// magic, truncation, trailing bytes, invalid UTF-8 and absurd
+    /// lengths are all rejected. The parsed chain is NOT verified;
+    /// call [`AuditLog::verify`] (or `verify_checkpoint`) after loading.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, DecodeError> {
+        let mut cur = Cursor { bytes, pos: 0 };
+        if cur.take(4)? != b"WCA1" {
+            return Err(DecodeError::BadMagic);
+        }
+        let count = cur.u64()?;
+        // Each entry needs at least 4*8 + 3*8 = 56 bytes; reject counts
+        // that cannot fit before allocating.
+        if count > (bytes.len() as u64) / 56 + 1 {
+            return Err(DecodeError::Truncated);
+        }
+        let mut entries = Vec::with_capacity(count as usize);
+        for _ in 0..count {
+            let seq = cur.u64()?;
+            let at = cur.u64()?;
+            let prev_hash = cur.u64()?;
+            let hash = cur.u64()?;
+            let actor = cur.string()?;
+            let action = cur.string()?;
+            let detail = cur.string()?;
+            entries.push(AuditEntry::from_parts(
+                seq, at, actor, action, detail, prev_hash, hash,
+            ));
+        }
+        if cur.pos != bytes.len() {
+            return Err(DecodeError::TrailingBytes);
+        }
+        Ok(Self { entries })
+    }
+}
+
+/// Why [`AuditLog::from_bytes`] rejected its input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecodeError {
+    BadMagic,
+    Truncated,
+    TrailingBytes,
+    InvalidUtf8,
+}
+
+struct Cursor<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl Cursor<'_> {
+    fn take(&mut self, n: usize) -> Result<&[u8], DecodeError> {
+        let end = self.pos.checked_add(n).ok_or(DecodeError::Truncated)?;
+        let slice = self.bytes.get(self.pos..end).ok_or(DecodeError::Truncated)?;
+        self.pos = end;
+        Ok(slice)
+    }
+    fn u64(&mut self) -> Result<u64, DecodeError> {
+        let b = self.take(8)?;
+        Ok(u64::from_le_bytes(b.try_into().expect("8 bytes")))
+    }
+    fn string(&mut self) -> Result<String, DecodeError> {
+        let len = self.u64()?;
+        let len = usize::try_from(len).map_err(|_| DecodeError::Truncated)?;
+        let b = self.take(len)?;
+        String::from_utf8(b.to_vec()).map_err(|_| DecodeError::InvalidUtf8)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -365,5 +494,139 @@ mod tests {
             parts[1].hash(),
         );
         assert_eq!(AuditLog::from_entries(parts).verify(), Err(1));
+    }
+
+    #[test]
+    fn checkpoint_detects_truncation_and_extension() {
+        let log = sample_log();
+        let (len, head) = (log.len(), log.head_hash());
+        assert_eq!(log.verify_checkpoint(len, head), Ok(()));
+        // Truncated prefix verifies alone but fails the checkpoint.
+        let truncated = AuditLog::from_entries(log.entries()[..2].to_vec());
+        assert_eq!(truncated.verify(), Ok(()));
+        assert_eq!(
+            truncated.verify_checkpoint(len, head),
+            Err(CheckpointError::LengthMismatch { expected: 3, actual: 2 })
+        );
+        // Extended chain also fails.
+        let mut extended = log.clone();
+        extended.append(1_700_000_003_000, "mallory", "login", "");
+        assert!(matches!(
+            extended.verify_checkpoint(len, head),
+            Err(CheckpointError::LengthMismatch { .. })
+        ));
+        // Same length, wrong head.
+        assert!(matches!(
+            log.verify_checkpoint(len, head ^ 1),
+            Err(CheckpointError::HeadMismatch { .. })
+        ));
+        // Broken chain reported before checkpoint mismatch.
+        let mut broken = log.clone();
+        broken.entries[1].detail = "edit".to_string();
+        assert_eq!(
+            broken.verify_checkpoint(99, 0),
+            Err(CheckpointError::BrokenChain(1))
+        );
+    }
+
+    #[test]
+    fn reorder_duplicate_insert_delete_are_detected() {
+        let log = sample_log();
+        let e = log.entries();
+        // Reorder 1<->2.
+        assert_eq!(
+            AuditLog::from_entries(vec![e[0].clone(), e[2].clone(), e[1].clone()]).verify(),
+            Err(1)
+        );
+        // Duplicate entry 1.
+        assert_eq!(
+            AuditLog::from_entries(vec![e[0].clone(), e[1].clone(), e[1].clone()]).verify(),
+            Err(2)
+        );
+        // Delete middle entry.
+        assert_eq!(
+            AuditLog::from_entries(vec![e[0].clone(), e[2].clone()]).verify(),
+            Err(1)
+        );
+        // Insert forged entry with correct seq but wrong prev_hash.
+        let forged = AuditEntry::from_parts(1, 5, "mallory", "arm", "", 12345, 67890);
+        assert_eq!(
+            AuditLog::from_entries(vec![e[0].clone(), forged, e[1].clone(), e[2].clone()])
+                .verify(),
+            Err(1)
+        );
+    }
+
+    #[test]
+    fn bytes_round_trip_preserves_chain() {
+        for log in [AuditLog::new(), sample_log()] {
+            let bytes = log.to_bytes();
+            let back = AuditLog::from_bytes(&bytes).expect("round trip");
+            assert_eq!(back, log);
+            assert_eq!(back.verify(), Ok(()));
+        }
+        // Unicode and empty fields survive.
+        let mut log = AuditLog::new();
+        log.append(1, "机主", "武装", "详情✓");
+        log.append(2, "", "", "");
+        let back = AuditLog::from_bytes(&log.to_bytes()).expect("round trip");
+        assert_eq!(back, log);
+        assert_eq!(back.verify(), Ok(()));
+    }
+
+    #[test]
+    fn from_bytes_rejects_garbage() {
+        let bytes = sample_log().to_bytes();
+        assert_eq!(AuditLog::from_bytes(&[]), Err(DecodeError::Truncated));
+        assert_eq!(AuditLog::from_bytes(b"XXXX"), Err(DecodeError::BadMagic));
+        // Every strict prefix is rejected.
+        for cut in 0..bytes.len() {
+            assert!(AuditLog::from_bytes(&bytes[..cut]).is_err(), "cut {cut}");
+        }
+        // Trailing byte rejected.
+        let mut extra = bytes.clone();
+        extra.push(0);
+        assert_eq!(AuditLog::from_bytes(&extra), Err(DecodeError::TrailingBytes));
+        // Corrupted count rejected, not huge allocation.
+        let mut bad_count = bytes.clone();
+        bad_count[4..12].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert_eq!(AuditLog::from_bytes(&bad_count), Err(DecodeError::Truncated));
+    }
+
+    #[test]
+    fn from_bytes_rejects_invalid_utf8() {
+        // Corrupt each string field of the first entry in turn with a
+        // byte that can never appear in valid UTF-8; decoding must
+        // fail closed with InvalidUtf8, not lossy-replace or panic.
+        let bytes = sample_log().to_bytes();
+        let fields: [&[u8]; 3] = [b"alice", b"login", b"from 10.0.0.1"];
+        for needle in fields {
+            let mut bad = bytes.clone();
+            let pos = bad
+                .windows(needle.len())
+                .position(|w| w == needle)
+                .expect("field present");
+            bad[pos] = 0xFF;
+            assert_eq!(
+                AuditLog::from_bytes(&bad),
+                Err(DecodeError::InvalidUtf8),
+                "field {needle:?}"
+            );
+        }
+        // A lone continuation byte inside a field is also rejected.
+        let mut bad = bytes;
+        let pos = bad.windows(5).position(|w| w == b"alice").expect("actor");
+        bad[pos + 1] = 0x80;
+        assert_eq!(AuditLog::from_bytes(&bad), Err(DecodeError::InvalidUtf8));
+    }
+
+    #[test]
+    fn decoded_tamper_still_caught_by_verify() {
+        let mut bytes = sample_log().to_bytes();
+        // Flip a byte inside first entry's actor text ("alice").
+        let pos = bytes.windows(5).position(|w| w == b"alice").expect("actor");
+        bytes[pos] ^= 1;
+        let log = AuditLog::from_bytes(&bytes).expect("still decodes");
+        assert_eq!(log.verify(), Err(0));
     }
 }

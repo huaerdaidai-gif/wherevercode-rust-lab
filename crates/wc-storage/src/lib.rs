@@ -1,20 +1,21 @@
-//! wc-storage: 本地存储抽象层骨架。
+//! wc-storage: 本地存储抽象层。
 //!
 //! 提供 `Store` trait 及两个零依赖实现：`MemoryStore` 与 `FileStore`。
-//! 键会被安全编码（hex）以防止路径穿越；文件写入使用临时文件 + rename 原子替换。
+//! 键与命名空间均经过校验并 hex 编码以防止路径穿越；文件写入使用临时文件 + fsync + rename 原子替换。
 
 use std::collections::HashMap;
 use std::error::Error;
 use std::fmt;
 use std::fs;
 use std::io;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 /// 存储层错误类型。
 #[derive(Debug)]
 pub enum StorageError {
-    /// 键不合法（空键、含控制字符或过长）。
+    /// 键或命名空间不合法（空、含控制字符、含路径分隔符或过长）。
     KeyInvalid(String),
     /// 底层 IO 错误。
     Io(io::Error),
@@ -44,23 +45,42 @@ impl From<io::Error> for StorageError {
     }
 }
 
-/// 校验并编码键名：hex 编码，防止路径穿越等安全问题。
-fn encode_key(key: &str) -> Result<String, StorageError> {
-    if key.is_empty() {
-        return Err(StorageError::KeyInvalid(key.to_string()));
+/// 单段名称（命名空间或键）最大字节数。
+///
+/// 名称以 hex 编码落盘，编码后长度为原字节数的 2 倍；键文件写入时
+/// 还要加 `.tmp` 后缀（4 字节）。为保证编码后组件（含临时文件后缀）
+/// 不超过常见文件系统 `NAME_MAX = 255`，原名称上限取 125 字节：
+/// 125 * 2 + 4 = 254 <= 255。命名空间与键统一此上限，保证
+/// `MemoryStore` 与 `FileStore` 接受的名称集合一致。
+const MAX_NAME_LEN: usize = 125;
+
+/// 校验并编码命名空间/键名：hex 编码，防止路径穿越等安全问题。
+fn encode_name(name: &str) -> Result<String, StorageError> {
+    validate_name(name)?;
+    Ok(name.bytes().map(|b| format!("{:02x}", b)).collect())
+}
+
+/// 校验单段名称：非空、长度受限、无控制字符、无路径分隔符与点号特例。
+fn validate_name(name: &str) -> Result<(), StorageError> {
+    if name.is_empty() {
+        return Err(StorageError::KeyInvalid(name.to_string()));
     }
-    if key.len() > 255 {
-        return Err(StorageError::KeyInvalid(key.to_string()));
+    if name.len() > MAX_NAME_LEN {
+        return Err(StorageError::KeyInvalid(name.to_string()));
     }
-    if key.chars().any(|c| c.is_control()) {
-        return Err(StorageError::KeyInvalid(key.to_string()));
+    if name.chars().any(|c| c.is_control()) {
+        return Err(StorageError::KeyInvalid(name.to_string()));
     }
-    Ok(key.bytes().map(|b| format!("{:02x}", b)).collect())
+    // 显式拒绝路径相关字符，双保险（hex 编码本身已消除穿越风险）。
+    if name.contains('/') || name.contains('\\') || name == "." || name == ".." {
+        return Err(StorageError::KeyInvalid(name.to_string()));
+    }
+    Ok(())
 }
 
 /// hex 解码（内部使用，输入来自我们自己编码的文件名）。
-fn decode_key(encoded: &str) -> Option<String> {
-    if !encoded.len().is_multiple_of(2) {
+fn decode_name(encoded: &str) -> Option<String> {
+    if encoded.len() % 2 != 0 {
         return None;
     }
     let bytes = encoded.as_bytes();
@@ -77,11 +97,11 @@ fn decode_key(encoded: &str) -> Option<String> {
 pub trait Store {
     /// 读取键对应的值，不存在时返回 `Ok(None)`。
     fn get(&self, namespace: &str, key: &str) -> Result<Option<Vec<u8>>, StorageError>;
-    /// 写入键值（覆盖旧值）。
+    /// 写入键值（覆盖旧值），写入原子可见。
     fn put(&self, namespace: &str, key: &str, value: Vec<u8>) -> Result<(), StorageError>;
     /// 删除键，键不存在时静默成功。
     fn delete(&self, namespace: &str, key: &str) -> Result<(), StorageError>;
-    /// 列出命名空间下的所有键。
+    /// 列出命名空间下的所有键（排序返回）。
     fn list_keys(&self, namespace: &str) -> Result<Vec<String>, StorageError>;
 }
 
@@ -99,18 +119,15 @@ impl MemoryStore {
 
 impl Store for MemoryStore {
     fn get(&self, namespace: &str, key: &str) -> Result<Option<Vec<u8>>, StorageError> {
-        encode_key(namespace)?;
-        encode_key(key)?;
+        validate_name(namespace)?;
+        validate_name(key)?;
         let map = self.map.lock().unwrap();
-        Ok(map
-            .get(namespace)
-            .and_then(|ns| ns.get(key))
-            .cloned())
+        Ok(map.get(namespace).and_then(|ns| ns.get(key)).cloned())
     }
 
     fn put(&self, namespace: &str, key: &str, value: Vec<u8>) -> Result<(), StorageError> {
-        encode_key(namespace)?;
-        encode_key(key)?;
+        validate_name(namespace)?;
+        validate_name(key)?;
         let mut map = self.map.lock().unwrap();
         map.entry(namespace.to_string())
             .or_default()
@@ -119,8 +136,8 @@ impl Store for MemoryStore {
     }
 
     fn delete(&self, namespace: &str, key: &str) -> Result<(), StorageError> {
-        encode_key(namespace)?;
-        encode_key(key)?;
+        validate_name(namespace)?;
+        validate_name(key)?;
         let mut map = self.map.lock().unwrap();
         if let Some(ns) = map.get_mut(namespace) {
             ns.remove(key);
@@ -129,12 +146,14 @@ impl Store for MemoryStore {
     }
 
     fn list_keys(&self, namespace: &str) -> Result<Vec<String>, StorageError> {
-        encode_key(namespace)?;
+        validate_name(namespace)?;
         let map = self.map.lock().unwrap();
-        Ok(map
+        let mut keys: Vec<String> = map
             .get(namespace)
             .map(|ns| ns.keys().cloned().collect())
-            .unwrap_or_default())
+            .unwrap_or_default();
+        keys.sort();
+        Ok(keys)
     }
 }
 
@@ -155,15 +174,27 @@ impl FileStore {
     }
 
     fn ns_dir(&self, namespace: &str) -> Result<PathBuf, StorageError> {
-        let encoded = encode_key(namespace)?;
+        let encoded = encode_name(namespace)?;
         let dir = self.base.join(encoded);
         fs::create_dir_all(&dir)?;
         Ok(dir)
     }
 
     fn key_path(&self, namespace: &str, key: &str) -> Result<PathBuf, StorageError> {
-        let encoded = encode_key(key)?;
+        let encoded = encode_name(key)?;
         Ok(self.ns_dir(namespace)?.join(encoded))
+    }
+
+    /// 原子写：写临时文件 -> fsync -> rename 覆盖目标。
+    fn atomic_write(&self, path: &Path, value: &[u8]) -> Result<(), StorageError> {
+        let tmp = path.with_extension("tmp");
+        {
+            let mut f = fs::File::create(&tmp)?;
+            f.write_all(value)?;
+            f.sync_all()?;
+        }
+        fs::rename(&tmp, path)?;
+        Ok(())
     }
 }
 
@@ -179,14 +210,8 @@ impl Store for FileStore {
 
     fn put(&self, namespace: &str, key: &str, value: Vec<u8>) -> Result<(), StorageError> {
         let path = self.key_path(namespace, key)?;
-        let tmp = path.with_extension("tmp");
-        {
-            let _guard = self.lock.lock().unwrap();
-            fs::write(&tmp, &value)?;
-            // 原子替换：rename 覆盖目标文件。
-            fs::rename(&tmp, &path)?;
-        }
-        Ok(())
+        let _guard = self.lock.lock().unwrap();
+        self.atomic_write(&path, &value)
     }
 
     fn delete(&self, namespace: &str, key: &str) -> Result<(), StorageError> {
@@ -199,7 +224,7 @@ impl Store for FileStore {
     }
 
     fn list_keys(&self, namespace: &str) -> Result<Vec<String>, StorageError> {
-        let encoded_ns = encode_key(namespace)?;
+        let encoded_ns = encode_name(namespace)?;
         let dir = self.base.join(encoded_ns);
         let mut keys = Vec::new();
         match fs::read_dir(&dir) {
@@ -208,14 +233,18 @@ impl Store for FileStore {
                     let entry = entry?;
                     let name = entry.file_name();
                     let name = name.to_string_lossy();
-                    if let Some(key) = decode_key(&name) {
-                        keys.push(key);
+                    // 只把成功解码且合法的名字当作键；跳过残留 .tmp 文件。
+                    if let Some(key) = decode_name(&name) {
+                        if validate_name(&key).is_ok() {
+                            keys.push(key);
+                        }
                     }
                 }
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
         }
+        // 与 MemoryStore 一致排序返回，不依赖 read_dir 遍历顺序。
         keys.sort();
         Ok(keys)
     }
@@ -225,27 +254,33 @@ impl Store for FileStore {
 mod tests {
     use super::*;
 
+    fn temp_dir(tag: u32) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "wc-storage-test-{}-{}",
+            std::process::id(),
+            tag
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
     fn check_basic<S: Store>(store: &S) {
-        // 初始为空
         assert_eq!(store.get("ns1", "a").unwrap(), None);
         assert!(store.list_keys("ns1").unwrap().is_empty());
 
-        // 写入并读取
         store.put("ns1", "a", b"hello".to_vec()).unwrap();
         assert_eq!(store.get("ns1", "a").unwrap(), Some(b"hello".to_vec()));
         store.put("ns1", "b", b"world".to_vec()).unwrap();
-        let mut keys = store.list_keys("ns1").unwrap();
-        keys.sort();
-        assert_eq!(keys, vec!["a".to_string(), "b".to_string()]);
+        assert_eq!(
+            store.list_keys("ns1").unwrap(),
+            vec!["a".to_string(), "b".to_string()]
+        );
 
-        // 覆盖更新
         store.put("ns1", "a", b"updated".to_vec()).unwrap();
         assert_eq!(store.get("ns1", "a").unwrap(), Some(b"updated".to_vec()));
 
-        // 删除
         store.delete("ns1", "a").unwrap();
         assert_eq!(store.get("ns1", "a").unwrap(), None);
-        // 删除不存在的键也成功
         store.delete("ns1", "nope").unwrap();
         assert_eq!(store.list_keys("ns1").unwrap(), vec!["b".to_string()]);
     }
@@ -257,12 +292,7 @@ mod tests {
 
     #[test]
     fn file_store_basic() {
-        let dir = std::env::temp_dir().join(format!(
-            "wc-storage-test-{}-{}",
-            std::process::id(),
-            line!()
-        ));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = temp_dir(1);
         let store = FileStore::new(&dir).unwrap();
         check_basic(&store);
         let _ = fs::remove_dir_all(&dir);
@@ -283,12 +313,7 @@ mod tests {
 
     #[test]
     fn namespace_isolation_file() {
-        let dir = std::env::temp_dir().join(format!(
-            "wc-storage-test-{}-{}",
-            std::process::id(),
-            line!()
-        ));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = temp_dir(2);
         let store = FileStore::new(&dir).unwrap();
         store.put("ns1", "k", b"v1".to_vec()).unwrap();
         store.put("ns2", "k", b"v2".to_vec()).unwrap();
@@ -300,17 +325,11 @@ mod tests {
 
     #[test]
     fn file_store_persistence() {
-        let dir = std::env::temp_dir().join(format!(
-            "wc-storage-test-{}-{}",
-            std::process::id(),
-            line!()
-        ));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = temp_dir(3);
         {
             let store = FileStore::new(&dir).unwrap();
             store.put("ns1", "persist", b"data-42".to_vec()).unwrap();
         }
-        // 重新打开，数据仍在
         {
             let store = FileStore::new(&dir).unwrap();
             assert_eq!(
@@ -323,29 +342,234 @@ mod tests {
     }
 
     #[test]
-    fn invalid_key_rejected() {
-        // 空键
+    fn invalid_name_rejected() {
         let mem = MemoryStore::new();
+        // 空键/空命名空间
         assert!(mem.put("ns", "", b"x".to_vec()).is_err());
+        assert!(mem.put("", "k", b"x".to_vec()).is_err());
+        assert!(mem.get("", "k").is_err());
+        assert!(mem.list_keys("").is_err());
 
-        let dir = std::env::temp_dir().join(format!(
-            "wc-storage-test-{}-{}",
-            std::process::id(),
-            line!()
-        ));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = temp_dir(4);
         let file = FileStore::new(&dir).unwrap();
-        // 空键
         assert!(file.put("ns", "", b"x".to_vec()).is_err());
         assert!(file.get("ns", "").is_err());
         assert!(file.delete("ns", "").is_err());
-        // 过长键
-        let long_key = "k".repeat(256);
-        assert!(file.put("ns", &long_key, b"x".to_vec()).is_err());
-        // 含控制字符
+        assert!(file.put("", "k", b"x".to_vec()).is_err());
+        assert!(file.list_keys("").is_err());
+        // 过长
+        let long = "k".repeat(256);
+        assert!(file.put("ns", &long, b"x".to_vec()).is_err());
+        assert!(file.put(&long, "k", b"x".to_vec()).is_err());
+        // 控制字符
         assert!(file.put("ns", "bad\u{0}key", b"x".to_vec()).is_err());
-        // 非法键不会落到磁盘：列出键为空
-        assert!(file.list_keys("ns").unwrap().is_empty());
+        // 路径分隔符/点号特例
+        assert!(file.put("ns", "a/b", b"x".to_vec()).is_err());
+        assert!(file.put("ns", "a\\b", b"x".to_vec()).is_err());
+        assert!(file.put("ns", ".", b"x".to_vec()).is_err());
+        assert!(file.put("ns", "..", b"x".to_vec()).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // ===== 深化：负例测试（非法键拒绝） =====
+
+    /// MemoryStore 与 FileStore 对非法名称的接受集合必须一致。
+    fn assert_invalid_names_rejected<S: Store>(store: &S) {
+        let bad = [
+            "",
+            ".",
+            "..",
+            "a/b",
+            "a\\b",
+            "../escape",
+            "bad\u{0}key",
+            "bad\nkey",
+            "bad\rkey",
+            "\u{7f}del",
+            "k\u{1}",
+        ];
+        for k in bad {
+            let key_err = store.put("ns", k, b"x".to_vec()).unwrap_err();
+            assert!(
+                matches!(key_err, StorageError::KeyInvalid(_)),
+                "key {:?} should be KeyInvalid, got {:?}",
+                k,
+                key_err
+            );
+            assert!(store.get("ns", k).is_err(), "get should reject {:?}", k);
+            assert!(
+                store.delete("ns", k).is_err(),
+                "delete should reject {:?}",
+                k
+            );
+            let ns_err = store.put(k, "key", b"x".to_vec()).unwrap_err();
+            assert!(
+                matches!(ns_err, StorageError::KeyInvalid(_)),
+                "namespace {:?} should be KeyInvalid",
+                k
+            );
+            assert!(store.list_keys(k).is_err(), "list_keys should reject {:?}", k);
+        }
+        // 超长键（> MAX_NAME_LEN = 125）
+        let too_long = "k".repeat(126);
+        assert!(matches!(
+            store.put("ns", &too_long, b"x".to_vec()).unwrap_err(),
+            StorageError::KeyInvalid(_)
+        ));
+        assert!(matches!(
+            store.put(&too_long, "key", b"x".to_vec()).unwrap_err(),
+            StorageError::KeyInvalid(_)
+        ));
+        // 边界：恰好 125 字节应合法
+        store.put("ns", &"k".repeat(125), b"ok".to_vec()).unwrap();
+        assert_eq!(
+            store.get("ns", &"k".repeat(125)).unwrap(),
+            Some(b"ok".to_vec())
+        );
+    }
+
+    #[test]
+    fn invalid_names_rejected_consistently_memory() {
+        assert_invalid_names_rejected(&MemoryStore::new());
+    }
+
+    #[test]
+    fn invalid_names_rejected_consistently_file() {
+        let dir = temp_dir(5);
+        let store = FileStore::new(&dir).unwrap();
+        assert_invalid_names_rejected(&store);
+        // 非法键被拒绝后不得留下任何文件/目录。
+        let base_entries = fs::read_dir(&dir).unwrap().count();
+        assert_eq!(base_entries, 1, "only the hex-encoded ns dir should exist");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // ===== 深化：原子写 =====
+
+    #[test]
+    fn atomic_write_leaves_no_tmp_file() {
+        let dir = temp_dir(6);
+        let store = FileStore::new(&dir).unwrap();
+        store.put("ns", "k", b"v1".to_vec()).unwrap();
+        // 写入后目标文件存在，且不留 .tmp 残留。
+        let ns_dir = dir.join("6e73"); // hex("ns")
+        assert!(ns_dir.join("6b").is_file(), "hex(\"k\") file must exist");
+        assert!(!ns_dir.join("6b.tmp").exists(), "no .tmp residue");
+        // 覆盖写同样不留 .tmp。
+        store.put("ns", "k", b"v2-longer-value".to_vec()).unwrap();
+        assert_eq!(store.get("ns", "k").unwrap(), Some(b"v2-longer-value".to_vec()));
+        assert!(!ns_dir.join("6b.tmp").exists());
+        // list_keys 不把 .tmp 当键。
+        assert_eq!(store.list_keys("ns").unwrap(), vec!["k".to_string()]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn atomic_write_empty_and_binary_values() {
+        let dir = temp_dir(7);
+        let store = FileStore::new(&dir).unwrap();
+        // 空值
+        store.put("ns", "empty", Vec::new()).unwrap();
+        assert_eq!(store.get("ns", "empty").unwrap(), Some(Vec::new()));
+        // 含 0 字节与非法 UTF-8 序列的二进制值
+        let bin = vec![0u8, 1, 0xff, 0xfe, b'x'];
+        store.put("ns", "bin", bin.clone()).unwrap();
+        assert_eq!(store.get("ns", "bin").unwrap(), Some(bin));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn atomic_write_overwrite_is_visible_immediately() {
+        let dir = temp_dir(8);
+        let store = FileStore::new(&dir).unwrap();
+        for i in 0..50u32 {
+            let v = i.to_be_bytes().to_vec();
+            store.put("ns", "counter", v.clone()).unwrap();
+            // rename 原子替换后读到的必须是最新完整值。
+            assert_eq!(store.get("ns", "counter").unwrap(), Some(v));
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // ===== 深化：删除语义 =====
+
+    #[test]
+    fn delete_semantics_idempotent_and_scoped_memory() {
+        let store = MemoryStore::new();
+        // 删除不存在的键：静默成功。
+        store.delete("ns", "ghost").unwrap();
+        // 删除不存在的命名空间：静默成功。
+        store.delete("ghost-ns", "k").unwrap();
+        store.put("ns1", "k", b"v".to_vec()).unwrap();
+        // 重复删除同一键：第二次仍是成功。
+        store.delete("ns1", "k").unwrap();
+        store.delete("ns1", "k").unwrap();
+        assert_eq!(store.get("ns1", "k").unwrap(), None);
+        assert!(store.list_keys("ns1").unwrap().is_empty());
+        // 删除不影响其他命名空间。
+        store.put("ns1", "k", b"v1".to_vec()).unwrap();
+        store.put("ns2", "k", b"v2".to_vec()).unwrap();
+        store.delete("ns1", "k").unwrap();
+        assert_eq!(store.get("ns2", "k").unwrap(), Some(b"v2".to_vec()));
+    }
+
+    #[test]
+    fn delete_semantics_idempotent_and_scoped_file() {
+        let dir = temp_dir(9);
+        let store = FileStore::new(&dir).unwrap();
+        // 删除不存在的键/命名空间：静默成功。
+        store.delete("ns", "ghost").unwrap();
+        store.delete("ghost-ns", "k").unwrap();
+        store.put("ns1", "k", b"v".to_vec()).unwrap();
+        store.put("ns2", "k", b"v2".to_vec()).unwrap();
+        store.delete("ns1", "k").unwrap();
+        // 文件确实被移除。
+        assert!(!dir.join("6e7331").join("6b").exists(), "hex(\"ns1\"); hex(\"k\")");
+        store.delete("ns1", "k").unwrap(); // 幂等
+        assert_eq!(store.get("ns1", "k").unwrap(), None);
+        assert!(store.list_keys("ns1").unwrap().is_empty());
+        // 其他命名空间不受影响。
+        assert_eq!(store.get("ns2", "k").unwrap(), Some(b"v2".to_vec()));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delete_then_recreate_file() {
+        let dir = temp_dir(10);
+        let store = FileStore::new(&dir).unwrap();
+        store.put("ns", "k", b"v1".to_vec()).unwrap();
+        store.delete("ns", "k").unwrap();
+        store.put("ns", "k", b"v2".to_vec()).unwrap();
+        assert_eq!(store.get("ns", "k").unwrap(), Some(b"v2".to_vec()));
+        assert_eq!(store.list_keys("ns").unwrap(), vec!["k".to_string()]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn list_keys_ignores_tmp_and_invalid_entries() {
+        let dir = temp_dir(11);
+        let store = FileStore::new(&dir).unwrap();
+        store.put("ns", "real", b"v".to_vec()).unwrap();
+        // 手工放一个残留 .tmp 与一个无法解码的垃圾文件名。
+        let ns_dir = dir.join("6e73");
+        fs::write(ns_dir.join("7265616c.tmp"), b"partial").unwrap();
+        fs::write(ns_dir.join("zz!"), b"junk").unwrap();
+        assert_eq!(store.list_keys("ns").unwrap(), vec!["real".to_string()]);
+        // get 指向 .tmp 文件名不可能由合法键构造，不受影响。
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn multi_byte_utf8_names_roundtrip() {
+        let dir = temp_dir(12);
+        let store = FileStore::new(&dir).unwrap();
+        let key = "键名-キー-🔑";
+        let ns = "命名空间";
+        store.put(ns, key, b"utf8".to_vec()).unwrap();
+        assert_eq!(store.get(ns, key).unwrap(), Some(b"utf8".to_vec()));
+        assert_eq!(store.list_keys(ns).unwrap(), vec![key.to_string()]);
+        store.delete(ns, key).unwrap();
+        assert_eq!(store.get(ns, key).unwrap(), None);
         let _ = fs::remove_dir_all(&dir);
     }
 }
