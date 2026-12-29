@@ -26,8 +26,9 @@
 //!   two slots as `WCT1` snapshots. Mutations persist
 //!   backup-then-primary before they are visible in memory; on
 //!   open the higher snapshot generation wins, a corrupt or stale
-//!   slot is repaired, and equal-generation divergence (two
-//!   writers) fails closed instead of losing tasks.
+//!   slot is repaired, and equal-generation slot divergence
+//!   fails closed instead of picking a winner (single-writer
+//!   host still required; see [`PersistentTaskService`]).
 //! - [`ChannelInbox`]: a persistent [`wc_channel::DedupLedger`] so a mention
 //!   re-delivered after a process restart is still a duplicate. A
 //!   failed persist rolls the in-memory insert back, so the caller

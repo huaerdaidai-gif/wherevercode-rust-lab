@@ -452,15 +452,16 @@ impl TaskService {
 
         let agent_count = cur.count(9)?;
         let mut known_agents: Vec<String> = Vec::with_capacity(agent_count);
+        let mut known_set: HashSet<String> = HashSet::with_capacity(agent_count);
         for _ in 0..agent_count {
             let agent = cur.string()?;
             check_id(&agent, "known agent id is invalid")?;
-            if known_agents.contains(&agent) {
+            if !known_set.insert(agent.clone()) {
                 return invalid("duplicate known agent");
             }
             known_agents.push(agent);
         }
-        let known: HashSet<&str> = known_agents.iter().map(String::as_str).collect();
+        let known: HashSet<&str> = known_set.iter().map(String::as_str).collect();
         let require_known = |id: &str, why: &'static str| -> Result<(), SnapshotError> {
             if known.contains(id) {
                 Ok(())

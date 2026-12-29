@@ -27,9 +27,14 @@ const BACKUP_KEY: &str = "backup";
 /// with different bytes mean two writers diverged from the same
 /// base (for example two processes mutating concurrently); that
 /// fails closed with [`RuntimeError::CorruptTaskLedger`] and
-/// overwrites nothing, rather than silently losing one writer's
-/// tasks. Within one process, share the store as
-/// `Arc<Mutex<PersistentTaskService<_>>>` so mutations serialize.
+/// overwrites nothing, rather than silently picking a winner.
+/// That detection covers crash-interleaved slot writes; it is
+/// not a cross-process lock — a host must still run a single
+/// writer (within one process, share the store as
+/// `Arc<Mutex<PersistentTaskService<_>>>` so mutations
+/// serialize), because a second writer that completes both slot
+/// writes overwrites the first, exactly like
+/// [`crate::PersistentAudit`].
 ///
 /// No clock is read here: mutations receive the caller's `now`
 /// through the closure, exactly like the in-memory service.
@@ -206,11 +211,10 @@ impl<S: Store> PersistentTaskService<S> {
         &mut self,
         apply: impl FnOnce(&mut TaskService) -> R,
     ) -> Result<R, RuntimeError> {
+        let current = self.service.to_snapshot_bytes(self.generation);
         let mut next = self.service.clone();
         let result = apply(&mut next);
-        if next.to_snapshot_bytes(self.generation)
-            == self.service.to_snapshot_bytes(self.generation)
-        {
+        if next.to_snapshot_bytes(self.generation) == current {
             return Ok(result);
         }
         let generation = self
