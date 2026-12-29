@@ -13,6 +13,43 @@ crates). If coverage-guided fuzzing is wanted later, the seeded
 invariants are the properties to port; the seeded suites stay as
 the always-on CI gate.
 
+## Mutational fuzz harness (`wc-fuzz`)
+
+Above the seeded suites sits `crates/wc-fuzz`, a real mutational
+harness with a corpus pool and feedback, still std-only and
+deterministic per seed:
+
+- Targets: every byte parser — `wc-protocol` frame decode, the
+  `wc-audit` `WCA1` log, the `wc-storage` `WCS1` envelope, the
+  `wc-runtime` `WCM1` mention layout, and the `wc-runtime`
+  frame-stream resync reader. Each target checks its round-trip
+  / accounting invariants on every mutant, not just "no panic".
+- Mutations: bit flips, byte set/arithmetic, truncation,
+  extension, slice delete/duplicate, donor splice from another
+  pool entry, dictionary-token insertion (the `WC`/`WCA1`/
+  `WCM1`/`WCS1` magics and extreme length shapes), and 4-byte
+  length-field stomps.
+- Feedback: a mutant that reaches a new outcome class (error
+  variant / success shape) is retained in the pool, so later
+  mutations build on inputs that got further into the parser.
+  This is outcome-class novelty, not edge coverage — the honest
+  limit of a stable-toolchain, zero-dependency harness.
+- Corpus: encoder-produced seeds plus hand-shaped corrupt
+  variants in code, and committed regression files in
+  `crates/wc-fuzz/corpus/` (`<target>--<label>.hex`, or raw
+  `.bin` crash artifacts). A crash writes the exact input as a
+  `.bin` artifact; committing it into `corpus/` makes it a
+  permanent regression seed. Unknown corpus names fail the run
+  instead of being silently skipped.
+- CI (`rust.yml`, Linux/macOS/Windows) replays the corpus and
+  runs 5,000 mutants per target after the benches; the printed
+  seed plus the corpus reproduces any crash exactly.
+
+```sh
+cargo run -p wc-fuzz -- --corpus crates/wc-fuzz/corpus --iterations 20000
+cargo run -p wc-fuzz -- --target audit-log --seed 0x5eed --iterations 100000
+```
+
 ## Fuzz / property suites
 
 Run with the normal test suite; they are part of `cargo test`:

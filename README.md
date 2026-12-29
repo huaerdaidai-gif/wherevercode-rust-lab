@@ -66,6 +66,7 @@ does not start.
 | `wc-protocol` | Agent wire protocol: framed messages (magic + version + type + length + payload) with CRC32 integrity | none |
 | `wc-runtime` | Real-IO runtime: frame streams with corrupt-byte resync, persistent audit with backup-slot recovery, persistent channel dedup, `WCM1` mention golden layout | `wc-protocol`, `wc-audit`, `wc-channel`, `wc-storage` |
 | `wc-bench` | Std-only performance benchmarks for the hot paths above (protocol framing/CRC32, audit append/verify, task transition, memory storage, channel dedup, gateway decide); `cargo run --release -p wc-bench` | workspace crates only |
+| `wc-fuzz` | Std-only mutational fuzz harness for every byte parser (protocol frame, `WCA1` audit, `WCS1` envelope, `WCM1` mention, frame-stream resync): corpus pool, dictionary/splice mutations, outcome-class feedback, crash artifacts replayed as regression seeds; deterministic per seed, not coverage-guided libFuzzer | workspace crates only |
 | `wc-bindings` | UniFFI FFI boundary for the Android and iOS shells: task state, stable error codes and handle lifecycle | `uniffi` 0.28, `wc-task-core`; `camino` 1 bindgen-only (optional) |
 
 Workspace conventions: shared `version` / `edition` / `license` /
@@ -92,6 +93,7 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 cargo bench -p wc-protocol -p wc-channel -p wc-task-core -p wc-storage --benches
+cargo run -p wc-fuzz -- --corpus crates/wc-fuzz/corpus --iterations 5000
 ```
 
 CI runs all of these on Linux, macOS and Windows (`rust.yml`). The
