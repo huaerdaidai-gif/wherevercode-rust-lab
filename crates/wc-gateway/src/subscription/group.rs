@@ -4,14 +4,15 @@ use super::health::HealthState;
 use super::node::{SelectorStrategy, SubNode};
 use super::selection::{available_indices, pick_index};
 
-/// 订阅节点组：节点列表 + 选择策略 + 故障转移
+/// 订阅节点组：节点列表 + 选择策略 + 故障转移。
+/// 字段私有：`health` 与 `nodes` 按下标一一对应，外部直接改写
+/// `nodes` 会使两者错位；增节点只能经 [`SubscriptionGroup::add_node`]。
 #[derive(Debug)]
 pub struct SubscriptionGroup {
-    pub name: String,
-    pub nodes: Vec<SubNode>,
-    pub strategy: SelectorStrategy,
-    /// 延迟阈值（毫秒），超过视为不可用
-    pub max_latency_ms: u32,
+    pub(crate) name: String,
+    pub(crate) nodes: Vec<SubNode>,
+    pub(crate) strategy: SelectorStrategy,
+    pub(crate) max_latency_ms: u32,
     /// 各节点健康状态，按 nodes 下标对应
     health: Vec<HealthState>,
     /// RoundRobin 游标
@@ -37,6 +38,25 @@ impl SubscriptionGroup {
             rr_cursor: 0,
             last_selected: None,
         }
+    }
+
+    /// 组名（恒为去首尾空白形式）
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// 节点列表（只读；增节点用 [`SubscriptionGroup::add_node`]）
+    pub fn nodes(&self) -> &[SubNode] {
+        &self.nodes
+    }
+
+    pub fn strategy(&self) -> SelectorStrategy {
+        self.strategy
+    }
+
+    /// 延迟阈值（毫秒），超过视为不可用
+    pub fn max_latency_ms(&self) -> u32 {
+        self.max_latency_ms
     }
 
     /// 按策略选择一个可用节点；全部不可用时返回 None

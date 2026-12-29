@@ -60,19 +60,20 @@ impl Frame {
     }
 
     /// Decode a buffer that must contain exactly one frame and nothing
-    /// else. Trailing bytes are rejected as `BadMagic` on the surplus
-    /// (reported via `Incomplete` with needed < have is avoided: callers
-    /// wanting stream behaviour use `decode`).
+    /// else. Surplus bytes after a complete frame are rejected as
+    /// [`Error::TrailingBytes`] — never `BadMagic`, even when the
+    /// surplus happens to start with a valid magic (a second frame):
+    /// the first frame was well-formed, the buffer was not exact.
+    /// Callers wanting stream behaviour use [`Frame::decode`].
     ///
     /// Validation order is fixed: length, magic, version, type,
     /// payload limit, completeness, CRC, then exactness.
     pub fn decode_exact(buf: &[u8]) -> Result<Self, Error> {
         let (frame, consumed) = Self::decode(buf)?;
         if consumed != buf.len() {
-            return Err(Error::BadMagic([
-                buf[consumed],
-                buf.get(consumed + 1).copied().unwrap_or(0),
-            ]));
+            return Err(Error::TrailingBytes {
+                extra: buf.len() - consumed,
+            });
         }
         Ok(frame)
     }

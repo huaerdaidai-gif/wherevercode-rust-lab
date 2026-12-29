@@ -10,6 +10,11 @@ rust-version = "1.87"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+# Public-API narrowing guardrails: no pub item that is unreachable from
+# the crate root, and every public type implements Debug. CI runs
+# clippy with -D warnings, so these warn levels are hard gates there.
+unreachable_pub = "warn"
+missing_debug_implementations = "warn"
 
 [workspace.dependencies]
 wc-audit = { path = "crates/wc-audit" }

@@ -12,6 +12,14 @@ pub struct FileStore {
     lock: Mutex<()>,
 }
 
+impl std::fmt::Debug for FileStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FileStore")
+            .field("base", &self.base)
+            .finish()
+    }
+}
+
 impl FileStore {
     pub fn new<P: AsRef<Path>>(base: P) -> Result<Self, StorageError> {
         let base = base.as_ref().to_path_buf();

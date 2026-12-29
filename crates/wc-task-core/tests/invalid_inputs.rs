@@ -41,7 +41,7 @@ fn parse_rejects_non_canonical_names_with_input() {
         long.as_str(),
     ] {
         let err = State::parse(bad).unwrap_err();
-        assert_eq!(err.input, bad);
+        assert_eq!(err.input(), bad);
         assert!(<State as FromStr>::from_str(bad).is_err());
         assert_eq!(State::from_str(bad), None);
     }

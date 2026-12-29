@@ -168,7 +168,34 @@ fn decode_exact_rejects_trailing_bytes() {
     let mut bytes = f.encode();
     assert_eq!(Frame::decode_exact(&bytes), Ok(f.clone()));
     bytes.push(0);
-    assert!(Frame::decode_exact(&bytes).is_err());
+    // Surplus is TrailingBytes, not BadMagic: the frame was well-formed.
+    assert_eq!(
+        Frame::decode_exact(&bytes),
+        Err(Error::TrailingBytes { extra: 1 })
+    );
     // Stream decode still tolerates trailing bytes.
     assert_eq!(Frame::decode(&bytes).unwrap().1, bytes.len() - 1);
+}
+
+#[test]
+fn decode_exact_second_frame_is_trailing_not_bad_magic() {
+    // Regression: surplus starting with a valid "WC" magic used to be
+    // reported as BadMagic(*b"WC"), misclassifying a well-formed
+    // second frame as corruption.
+    let f = Frame::new(MessageType::Hello, b"hi".to_vec()).unwrap();
+    let mut bytes = f.encode();
+    let second = f.encode();
+    bytes.extend_from_slice(&second);
+    assert_eq!(
+        Frame::decode_exact(&bytes),
+        Err(Error::TrailingBytes {
+            extra: second.len()
+        })
+    );
+    assert_eq!(Error::TrailingBytes { extra: 3 }.code(), 7);
+    assert!(!Error::TrailingBytes { extra: 3 }.is_incomplete());
+    assert_eq!(
+        Error::TrailingBytes { extra: 3 }.to_string(),
+        "trailing bytes after frame: 3 extra"
+    );
 }
