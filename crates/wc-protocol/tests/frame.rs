@@ -1,4 +1,7 @@
-use wc_protocol::{crc32, Error, Frame, MessageType, MAX_PAYLOAD};
+use wc_protocol::{
+    crc32, Error, Frame, MessageType, CRC_LEN, HEADER_LEN, MAX_FRAME_LEN, MAX_PAYLOAD,
+    MIN_FRAME_LEN,
+};
 
 #[test]
 fn crc32_known_vector() {
@@ -112,4 +115,45 @@ fn max_payload_boundary_accepted_and_oversized_unconstructible() {
         Frame::new(MessageType::Task, vec![0; MAX_PAYLOAD + 1]),
         Err(Error::PayloadTooLarge(MAX_PAYLOAD + 1))
     );
+}
+
+#[test]
+fn frame_len_constants_and_accessors() {
+    assert_eq!(MIN_FRAME_LEN, HEADER_LEN + CRC_LEN);
+    assert_eq!(MAX_FRAME_LEN, HEADER_LEN + MAX_PAYLOAD + CRC_LEN);
+    let f = Frame::new(MessageType::Task, vec![1, 2, 3]).unwrap();
+    assert_eq!(f.payload_len(), 3);
+    assert_eq!(f.encoded_len(), MIN_FRAME_LEN + 3);
+    assert_eq!(f.encode().len(), f.encoded_len());
+}
+
+#[test]
+fn message_type_byte_round_trip_all() {
+    for t in MessageType::all() {
+        assert_eq!(MessageType::from_byte(t.to_byte()), Ok(t));
+    }
+    assert_eq!(MessageType::all().len(), 6);
+}
+
+#[test]
+fn error_codes_and_incomplete_flag() {
+    assert_eq!(Error::Incomplete { needed: 8, have: 0 }.code(), 1);
+    assert!(Error::Incomplete { needed: 8, have: 0 }.is_incomplete());
+    assert_eq!(Error::BadMagic(*b"XX").code(), 2);
+    assert_eq!(Error::UnsupportedVersion(9).code(), 3);
+    assert_eq!(Error::UnknownMessageType(9).code(), 4);
+    assert_eq!(Error::PayloadTooLarge(9).code(), 5);
+    assert_eq!(Error::CrcMismatch { expected: 1, actual: 2 }.code(), 6);
+    assert!(!Error::BadMagic(*b"XX").is_incomplete());
+}
+
+#[test]
+fn decode_exact_rejects_trailing_bytes() {
+    let f = Frame::new(MessageType::Hello, b"hi".to_vec()).unwrap();
+    let mut bytes = f.encode();
+    assert_eq!(Frame::decode_exact(&bytes), Ok(f.clone()));
+    bytes.push(0);
+    assert!(Frame::decode_exact(&bytes).is_err());
+    // Stream decode still tolerates trailing bytes.
+    assert_eq!(Frame::decode(&bytes).unwrap().1, bytes.len() - 1);
 }
