@@ -564,6 +564,71 @@ camino = { workspace = true, optional = true }
                 )
 
 
+    # -- cfg_attr path redirection (review c1e86787 P1) --
+
+    def test_cfg_attr_path_outside_crates_fails(self):
+        lib_rs = (
+            '#[cfg_attr(feature = "x", path = "../../outside.rs")]\n'
+            "mod escaped;\n"
+        )
+        failures = self.failures(lib_rs=lib_rs)
+        self.assertTrue(any("cfg_attr" in f for f in failures), failures)
+
+    def test_cfg_attr_path_inside_crates_fails(self):
+        # Even pointing inside crates/, a conditional path redirection is
+        # rejected: the target may not be a scanned member source.
+        lib_rs = '#[cfg_attr(unix, path = "sub/evil.rs")]\nmod evil;\n'
+        failures = self.failures(lib_rs=lib_rs)
+        self.assertTrue(any("cfg_attr" in f for f in failures), failures)
+
+    def test_cfg_attr_path_multiline_and_nested_fails(self):
+        for lib_rs in (
+            '#[cfg_attr(\n    feature = "x",\n    path = "../../o.rs"\n)]\nmod e;\n',
+            '#[cfg_attr(all(unix, feature = "x"), path = "../../o.rs")]\nmod e;\n',
+        ):
+            with self.subTest(lib_rs=lib_rs):
+                failures = self.failures(lib_rs=lib_rs)
+                self.assertTrue(any("cfg_attr" in f for f in failures), failures)
+
+    def test_cfg_attr_without_path_passes(self):
+        lib_rs = (
+            '#[cfg_attr(feature = "x", derive(Debug))]\n'
+            "pub struct S;\n"
+            '#[cfg_attr(unix, allow(dead_code))]\n'
+            "pub fn f() {}\n"
+        )
+        self.assertEqual(self.failures(lib_rs=lib_rs), [])
+
+    def test_include_variants_fail(self):
+        for lib_rs in (
+            'include ! ("../../evil.rs");\n',
+            'include!{ "../../evil.rs" }\n',
+            'std::include!("../../evil.rs");\n',
+        ):
+            with self.subTest(lib_rs=lib_rs):
+                failures = self.failures(lib_rs=lib_rs)
+                self.assertTrue(
+                    any("redirection" in f for f in failures), failures
+                )
+
+    def test_proc_macro_member_fails(self):
+        wc_a = WC_A_MANIFEST.replace(
+            "[package]", "[package]\nproc-macro = true"
+        )
+        failures = self.failures(wc_a=wc_a)
+        self.assertTrue(any("proc-macro" in f for f in failures), failures)
+
+    def test_cargo_config_fails(self):
+        root = self.build()
+        config_dir = root / ".cargo"
+        config_dir.mkdir()
+        (config_dir / "config.toml").write_text(
+            '[build]\nrustflags = ["--cfg", "x"]\n', encoding="utf-8"
+        )
+        failures, _, _ = AUDIT.audit(root)
+        self.assertTrue(any(".cargo/config" in f for f in failures), failures)
+
+
 
 if __name__ == "__main__":
     unittest.main()

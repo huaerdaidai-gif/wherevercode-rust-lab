@@ -74,7 +74,8 @@ inherits `[workspace.lints]` (`unsafe_code = "forbid"`).
 the unsafe lint or its inheritance drops, if hand-written `unsafe`
 appears under `crates/` (workspace members must resolve inside
 `crates/`; escaping members, symlinks, target paths, and
-`include!`/`#[path]` redirections fail closed), or if a direct external
+`include!`/`#[path]`/`cfg_attr` path redirections fail closed), or if
+a direct external
 dependency outside
 the audited allowlist (`uniffi`, bindgen-only `camino`) is added; see
 `docs/unsafe-dependency-audit.md`.

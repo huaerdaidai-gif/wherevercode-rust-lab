@@ -12,8 +12,9 @@ for the unsafe lint, lint inheritance, direct dependencies, and the
 `unsafe` keyword. Every workspace member must resolve inside `crates/`:
 a member path escaping the repository or `crates/` (relative, absolute,
 glob, backslash, or a symlinked member/manifest/source), a manifest
-target/build path leaving `crates/`, and `include!`/`#[path]` source
-redirections all fail closed, and the scan walks each validated member
+target/build path leaving `crates/`, `include!`/`#[path]`/
+`#[cfg_attr(..., path = ...)]` source redirections, proc-macro members,
+and `.cargo/config` injection all fail closed, and the scan walks each validated member
 directory explicitly as well as all of `crates/`, so an external member
 cannot hide hand-written unsafe from the gate. The same checks now
 run in CI on Ubuntu via
