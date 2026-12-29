@@ -18,7 +18,9 @@
 //! head-hash anchor so deleting tail entries is detectable, which
 //! the chain alone cannot see.
 
+use std::collections::HashSet;
 use std::fmt;
+use std::time::Instant;
 use wc_audit::AuditLog;
 
 /// Package id of our own app: its controls are directly tappable.
@@ -111,6 +113,7 @@ pub enum Decision {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DenyReason {
     EmergencyStop,
+    DuplicateCommand,
     PasswordField,
     InvalidCommand,
 }
@@ -125,6 +128,9 @@ pub enum HandError {
     TimeoutOutOfRange,
     ExecutorFailed(String),
     AuditFailed(String),
+    /// Executor returned after the command deadline. The late
+    /// report is never surfaced as success.
+    Timeout { timeout_ms: u64, elapsed_ms: u64 },
 }
 
 impl fmt::Display for HandError {
@@ -139,6 +145,13 @@ impl fmt::Display for HandError {
             }
             HandError::ExecutorFailed(msg) => write!(f, "executor failed: {msg}"),
             HandError::AuditFailed(msg) => write!(f, "audit append failed: {msg}"),
+            HandError::Timeout {
+                timeout_ms,
+                elapsed_ms,
+            } => write!(
+                f,
+                "execution timed out after {elapsed_ms} ms (limit {timeout_ms} ms)"
+            ),
         }
     }
 }
@@ -187,6 +200,20 @@ pub fn validate(cmd: &Command) -> Result<(), HandError> {
             }
         }
         Action::Screenshot => {}
+    }
+    Ok(())
+}
+
+/// Deterministic deadline check for one execution: finishing
+/// exactly at the limit is in time, one millisecond over is a
+/// timeout. `submit` measures the executor with `Instant` and
+/// applies this check before any success is reported.
+pub fn ensure_within_timeout(cmd: &Command, elapsed_ms: u64) -> Result<(), HandError> {
+    if elapsed_ms > cmd.timeout_ms {
+        return Err(HandError::Timeout {
+            timeout_ms: cmd.timeout_ms,
+            elapsed_ms,
+        });
     }
     Ok(())
 }
@@ -263,6 +290,12 @@ pub struct HandEngine {
     /// Set when execution happened but its audit record failed, or
     /// any audit append failed after a state change. Never silent.
     audit_degraded: bool,
+    /// Ids that already executed successfully (or executed but
+    /// whose audit record failed): resubmitting one is denied
+    /// instead of executing twice. NeedsConfirmation / Denied /
+    /// executor-failed commands are not recorded, so a confirmed
+    /// or retried submission still runs.
+    executed_ids: HashSet<String>,
 }
 
 impl HandEngine {
@@ -297,6 +330,7 @@ impl HandEngine {
             anchor_len,
             anchor_head,
             audit_degraded: false,
+            executed_ids: HashSet::new(),
         }
     }
 
@@ -356,6 +390,7 @@ impl HandEngine {
         check("actor", actor, MAX_AUDIT_FIELD_BYTES)?;
         check("kind", kind, MAX_AUDIT_FIELD_BYTES)?;
         check("subject", subject, MAX_AUDIT_FIELD_BYTES)?;
+        check("detail", detail, MAX_AUDIT_DETAIL_BYTES)?;
         let detail = format!("{subject}: {detail}");
         check("detail", &detail, MAX_AUDIT_DETAIL_BYTES)?;
         self.audit.append(at_ms as u64, actor, kind, detail);
@@ -396,9 +431,40 @@ impl HandEngine {
                 Ok(Outcome::NeedsConfirmation)
             }
             Decision::Allow => {
+                if self.executed_ids.contains(&cmd.id) {
+                    self.record(
+                        at_ms,
+                        &cmd.actor,
+                        "hand_denied",
+                        &cmd.id,
+                        "DuplicateCommand",
+                    )?;
+                    return Ok(Outcome::Denied(DenyReason::DuplicateCommand));
+                }
                 self.record(at_ms, &cmd.actor, "hand_allowed", &cmd.id, "gate allow")?;
+                let started = Instant::now();
                 match executor.execute(cmd) {
                     Ok(report) => {
+                        // It ran: never execute this id again, even
+                        // if the report is late or unrecordable.
+                        self.executed_ids.insert(cmd.id.clone());
+                        let elapsed_ms =
+                            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                        if let Err(err) = ensure_within_timeout(cmd, elapsed_ms) {
+                            if self
+                                .record(
+                                    at_ms,
+                                    &cmd.actor,
+                                    "hand_failed",
+                                    &cmd.id,
+                                    &err.to_string(),
+                                )
+                                .is_err()
+                            {
+                                self.audit_degraded = true;
+                            }
+                            return Err(err);
+                        }
                         // Executed but unrecorded is not success:
                         // surface the audit failure and mark state.
                         if let Err(err) =
