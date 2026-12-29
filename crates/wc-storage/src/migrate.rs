@@ -1,0 +1,658 @@
+//! Versioned value envelope plus lossless migration and rollback.
+//!
+//! Historically every value in a [`Store`] is raw, unversioned bytes:
+//! nothing on disk says which format a value is in, and a corrupted
+//! value is indistinguishable from a valid one. The envelope defined
+//! here is the migration target that fixes both without changing the
+//! raw [`Store`] semantics (existing readers keep working, and
+//! rollback is a byte-exact unwrap):
+//!
+//! ```text
+//! offset  size  field
+//! 0       4     magic "WCS1" (the trailing digit is the version)
+//! 4       8     payload length, u64 little-endian
+//! 12      8     FNV-1a 64-bit checksum of bytes [0, 12) + payload,
+//!               u64 little-endian
+//! 20      N     payload, byte-for-byte the legacy raw value
+//! ```
+//!
+//! FNV-1a is the same zero-dependency checksum `wc-audit` uses for
+//! its hash chain. It detects accidental corruption; it is not
+//! cryptographic and does not stop an attacker who can rewrite
+//! values and recompute checksums.
+//!
+//! Reserved prefix: a stored value beginning with `WCS` followed by
+//! an ASCII digit is always treated as an envelope, never as legacy
+//! raw data. A legacy payload that happens to start with those four
+//! bytes therefore cannot be migrated automatically;
+//! [`migrate_namespace`] fails closed on it instead of guessing, and
+//! the operator must rewrite that one value through
+//! [`put_versioned`] explicitly. Every other legacy value migrates
+//! and rolls back losslessly, including empty and binary payloads
+//! and payloads that themselves contain `WCS1` later on.
+//!
+//! Migration is two-phase and resumable: [`migrate_namespace`] first
+//! scans and validates the whole namespace (any corrupt or
+//! unsupported envelope aborts before a single write), then wraps
+//! each legacy value and reads it back to verify the stored bytes.
+//! A crash or IO error mid-write leaves a mixed namespace that
+//! [`get_versioned`] still reads correctly, and re-running the
+//! migration finishes the rest; already-enveloped values are
+//! skipped, so a second run is a no-op. [`rollback_namespace`] is
+//! the exact inverse. Neither is transactional against concurrent
+//! writers: quiesce the namespace first.
+
+use std::fmt;
+
+use crate::{StorageError, Store};
+
+/// Envelope magic; the trailing digit is the envelope version.
+pub const ENVELOPE_MAGIC: &[u8; 4] = b"WCS1";
+/// Bytes of envelope overhead in front of every payload.
+pub const ENVELOPE_HEADER_LEN: usize = 20;
+
+const FNV1A64_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV1A64_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+fn checksum(header_prefix: &[u8], payload: &[u8]) -> u64 {
+    let mut hash = FNV1A64_OFFSET_BASIS;
+    for byte in header_prefix.iter().chain(payload.iter()) {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(FNV1A64_PRIME);
+    }
+    hash
+}
+
+/// Wrap a raw payload in a version-1 envelope. The payload is stored
+/// byte-for-byte; [`decode_envelope`] returns it unchanged.
+pub fn encode_envelope(payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(ENVELOPE_HEADER_LEN + payload.len());
+    out.extend_from_slice(ENVELOPE_MAGIC);
+    out.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+    let sum = checksum(&out, payload);
+    out.extend_from_slice(&sum.to_le_bytes());
+    out.extend_from_slice(payload);
+    out
+}
+
+/// Why [`decode_envelope`] rejected its input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnvelopeError {
+    /// Not a `WCS<digit>` envelope at all.
+    BadMagic,
+    /// A `WCS<digit>` envelope of a version this build cannot read.
+    /// The payload is left untouched; a newer build must read it.
+    UnsupportedVersion(u8),
+    /// Header or payload ends before the declared length.
+    Truncated,
+    /// Extra bytes after the declared payload.
+    TrailingBytes,
+    /// Payload (or header) does not match the stored checksum.
+    ChecksumMismatch,
+}
+
+impl fmt::Display for EnvelopeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BadMagic => f.write_str("bad storage envelope magic"),
+            Self::UnsupportedVersion(v) => {
+                write!(f, "unsupported storage envelope version: {v}")
+            }
+            Self::Truncated => f.write_str("truncated storage envelope"),
+            Self::TrailingBytes => f.write_str("trailing bytes after storage envelope"),
+            Self::ChecksumMismatch => f.write_str("storage envelope checksum mismatch"),
+        }
+    }
+}
+
+impl std::error::Error for EnvelopeError {}
+
+/// Whether a stored value claims to be an envelope (reserved
+/// prefix), regardless of whether it then validates.
+fn has_reserved_prefix(bytes: &[u8]) -> bool {
+    bytes.len() >= 4 && &bytes[..3] == b"WCS" && bytes[3].is_ascii_digit()
+}
+
+/// Strictly decode a version-1 envelope, returning the payload.
+/// Bad magic, an unsupported version, truncation, trailing bytes
+/// and checksum mismatch are all rejected; nothing is guessed.
+pub fn decode_envelope(bytes: &[u8]) -> Result<&[u8], EnvelopeError> {
+    if !has_reserved_prefix(bytes) {
+        return Err(EnvelopeError::BadMagic);
+    }
+    if bytes[3] != b'1' {
+        return Err(EnvelopeError::UnsupportedVersion(bytes[3] - b'0'));
+    }
+    if bytes.len() < ENVELOPE_HEADER_LEN {
+        return Err(EnvelopeError::Truncated);
+    }
+    let declared = u64::from_le_bytes(
+        bytes[4..12]
+            .try_into()
+            .expect("8-byte length field in a 20-byte header"),
+    );
+    let declared = usize::try_from(declared).map_err(|_| EnvelopeError::Truncated)?;
+    let total = ENVELOPE_HEADER_LEN
+        .checked_add(declared)
+        .ok_or(EnvelopeError::Truncated)?;
+    if bytes.len() < total {
+        return Err(EnvelopeError::Truncated);
+    }
+    if bytes.len() > total {
+        return Err(EnvelopeError::TrailingBytes);
+    }
+    let stored = u64::from_le_bytes(
+        bytes[12..20]
+            .try_into()
+            .expect("8-byte checksum field in a 20-byte header"),
+    );
+    let payload = &bytes[ENVELOPE_HEADER_LEN..];
+    if checksum(&bytes[..12], payload) != stored {
+        return Err(EnvelopeError::ChecksumMismatch);
+    }
+    Ok(payload)
+}
+
+/// Why a migration, rollback or versioned read/write failed.
+#[derive(Debug)]
+pub enum MigrationError {
+    /// The underlying [`Store`] rejected or failed the operation.
+    Storage(StorageError),
+    /// A value with the reserved envelope prefix did not validate.
+    /// Migration and rollback abort on this before writing anything.
+    Envelope { key: String, error: EnvelopeError },
+    /// A value read back after writing differs from what was
+    /// written. The namespace is left mixed but readable; re-running
+    /// the same operation resumes it.
+    VerifyMismatch { key: String },
+}
+
+impl fmt::Display for MigrationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Storage(e) => write!(f, "storage error during migration: {e}"),
+            Self::Envelope { key, error } => {
+                write!(f, "invalid envelope at key {key:?}: {error}")
+            }
+            Self::VerifyMismatch { key } => {
+                write!(f, "read-back verification failed at key {key:?}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for MigrationError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Storage(e) => Some(e),
+            Self::Envelope { error, .. } => Some(error),
+            Self::VerifyMismatch { .. } => None,
+        }
+    }
+}
+
+impl From<StorageError> for MigrationError {
+    fn from(error: StorageError) -> Self {
+        Self::Storage(error)
+    }
+}
+
+/// Outcome of [`migrate_namespace`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MigrationReport {
+    /// Values present in the namespace when it was scanned.
+    pub scanned: usize,
+    /// Legacy values wrapped in an envelope by this run.
+    pub migrated: usize,
+    /// Values that were already enveloped and left untouched.
+    pub already_enveloped: usize,
+}
+
+/// Outcome of [`rollback_namespace`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RollbackReport {
+    /// Values present in the namespace when it was scanned.
+    pub scanned: usize,
+    /// Enveloped values unwrapped back to raw legacy bytes.
+    pub rolled_back: usize,
+    /// Values that were already legacy raw and left untouched.
+    pub already_legacy: usize,
+}
+
+/// Read one value through the envelope: an enveloped value yields
+/// its payload, a legacy raw value yields itself, and a corrupt or
+/// unsupported envelope is an error rather than silent raw bytes.
+/// This is what makes a half-migrated namespace readable.
+pub fn get_versioned<S: Store>(
+    store: &S,
+    namespace: &str,
+    key: &str,
+) -> Result<Option<Vec<u8>>, MigrationError> {
+    let Some(bytes) = store.get(namespace, key)? else {
+        return Ok(None);
+    };
+    if has_reserved_prefix(&bytes) {
+        let payload = decode_envelope(&bytes).map_err(|error| MigrationError::Envelope {
+            key: key.to_string(),
+            error,
+        })?;
+        Ok(Some(payload.to_vec()))
+    } else {
+        Ok(Some(bytes))
+    }
+}
+
+/// Write one value already wrapped in a version-1 envelope, so new
+/// data never lands in the legacy raw format.
+pub fn put_versioned<S: Store>(
+    store: &S,
+    namespace: &str,
+    key: &str,
+    payload: &[u8],
+) -> Result<(), MigrationError> {
+    store.put(namespace, key, encode_envelope(payload))?;
+    Ok(())
+}
+
+/// `(key, bytes)` pairs split by format: legacy raw values first,
+/// enveloped payloads second.
+type ScannedNamespace = (Vec<(String, Vec<u8>)>, Vec<(String, Vec<u8>)>);
+
+/// Scan a namespace once, classifying every value. Any value with
+/// the reserved prefix must strictly decode, otherwise the whole
+/// operation aborts before any write.
+fn scan<S: Store>(store: &S, namespace: &str) -> Result<ScannedNamespace, MigrationError> {
+    let mut legacy = Vec::new();
+    let mut enveloped = Vec::new();
+    for key in store.list_keys(namespace)? {
+        let Some(bytes) = store.get(namespace, &key)? else {
+            // Deleted between listing and reading; the caller was
+            // told to quiesce the namespace, so just skip it.
+            continue;
+        };
+        if has_reserved_prefix(&bytes) {
+            let payload = decode_envelope(&bytes).map_err(|error| MigrationError::Envelope {
+                key: key.clone(),
+                error,
+            })?;
+            enveloped.push((key, payload.to_vec()));
+        } else {
+            legacy.push((key, bytes));
+        }
+    }
+    Ok((legacy, enveloped))
+}
+
+/// Write `value` at `key` and read it back, requiring the stored
+/// bytes to match exactly before the write counts as done.
+fn write_verified<S: Store>(
+    store: &S,
+    namespace: &str,
+    key: &str,
+    value: Vec<u8>,
+) -> Result<(), MigrationError> {
+    store.put(namespace, key, value.clone())?;
+    match store.get(namespace, key)? {
+        Some(stored) if stored == value => Ok(()),
+        _ => Err(MigrationError::VerifyMismatch {
+            key: key.to_string(),
+        }),
+    }
+}
+
+/// Wrap every legacy raw value in `namespace` in a version-1
+/// envelope, losslessly and idempotently. See the module docs for
+/// the two-phase, resumable semantics and the reserved prefix.
+pub fn migrate_namespace<S: Store>(
+    store: &S,
+    namespace: &str,
+) -> Result<MigrationReport, MigrationError> {
+    let (legacy, enveloped) = scan(store, namespace)?;
+    let mut report = MigrationReport {
+        scanned: legacy.len() + enveloped.len(),
+        migrated: 0,
+        already_enveloped: enveloped.len(),
+    };
+    for (key, raw) in legacy {
+        write_verified(store, namespace, &key, encode_envelope(&raw))?;
+        report.migrated += 1;
+    }
+    Ok(report)
+}
+
+/// Unwrap every enveloped value in `namespace` back to its exact
+/// legacy raw bytes. The byte-exact inverse of
+/// [`migrate_namespace`], with the same two-phase semantics.
+pub fn rollback_namespace<S: Store>(
+    store: &S,
+    namespace: &str,
+) -> Result<RollbackReport, MigrationError> {
+    let (legacy, enveloped) = scan(store, namespace)?;
+    let mut report = RollbackReport {
+        scanned: legacy.len() + enveloped.len(),
+        rolled_back: 0,
+        already_legacy: legacy.len(),
+    };
+    for (key, payload) in enveloped {
+        write_verified(store, namespace, &key, payload)?;
+        report.rolled_back += 1;
+    }
+    Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{FileStore, MemoryStore};
+    use std::fs;
+    use std::path::PathBuf;
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    fn temp_dir(tag: u32) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("wc-storage-migrate-{}-{tag}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn golden_envelope_bytes() {
+        // Pinned format contract, computed independently of this
+        // crate (FNV-1a 64 reference over magic + length + payload).
+        assert_eq!(
+            hex(&encode_envelope(b"")),
+            "5743533100000000000000003f35d14ba97b7ff8"
+        );
+        assert_eq!(
+            hex(&encode_envelope(b"hello")),
+            "574353310500000000000000b25a0541ed29f29668656c6c6f"
+        );
+        assert_eq!(
+            hex(&encode_envelope(b"\x00\xffWCS1")),
+            "574353310600000000000000da9e006e482d996e00ff57435331"
+        );
+        for payload in [&b""[..], b"hello", b"\x00\xffWCS1"] {
+            assert_eq!(decode_envelope(&encode_envelope(payload)).unwrap(), payload);
+        }
+    }
+
+    #[test]
+    fn decode_rejects_every_corruption_shape() {
+        assert_eq!(decode_envelope(b""), Err(EnvelopeError::BadMagic));
+        assert_eq!(decode_envelope(b"WCS"), Err(EnvelopeError::BadMagic));
+        assert_eq!(decode_envelope(b"WCSx...."), Err(EnvelopeError::BadMagic));
+        assert_eq!(decode_envelope(b"XXXX"), Err(EnvelopeError::BadMagic));
+        // A future version is named, not misread as legacy or v1.
+        let mut future = encode_envelope(b"hello");
+        future[3] = b'2';
+        assert_eq!(
+            decode_envelope(&future),
+            Err(EnvelopeError::UnsupportedVersion(2))
+        );
+        let good = encode_envelope(b"hello");
+        assert_eq!(
+            decode_envelope(&good[..good.len() - 1]),
+            Err(EnvelopeError::Truncated)
+        );
+        assert_eq!(decode_envelope(b"WCS1"), Err(EnvelopeError::Truncated));
+        let mut trailing = good.clone();
+        trailing.push(0);
+        assert_eq!(
+            decode_envelope(&trailing),
+            Err(EnvelopeError::TrailingBytes)
+        );
+        let mut flipped = good.clone();
+        let last = flipped.len() - 1;
+        flipped[last] ^= 0xff;
+        assert_eq!(
+            decode_envelope(&flipped),
+            Err(EnvelopeError::ChecksumMismatch)
+        );
+        // A tampered length field is caught by the checksum even
+        // when it still fits the buffer.
+        let mut shrunk = good;
+        shrunk[4] = 4;
+        assert_eq!(
+            decode_envelope(&shrunk[..shrunk.len() - 1]),
+            Err(EnvelopeError::ChecksumMismatch)
+        );
+    }
+
+    #[test]
+    fn migrate_mixed_namespace_is_lossless_and_idempotent() {
+        let store = MemoryStore::new();
+        store.put("ns", "empty", Vec::new()).unwrap();
+        store.put("ns", "binary", vec![0, 0xff, 0xfe, 1]).unwrap();
+        store
+            .put("ns", "nested-magic", b"prefix WCS1 inside".to_vec())
+            .unwrap();
+        put_versioned(&store, "ns", "already", b"new-format").unwrap();
+
+        let report = migrate_namespace(&store, "ns").unwrap();
+        assert_eq!(
+            report,
+            MigrationReport {
+                scanned: 4,
+                migrated: 3,
+                already_enveloped: 1
+            }
+        );
+        // Every value reads back as its original payload.
+        assert_eq!(get_versioned(&store, "ns", "empty").unwrap(), Some(vec![]));
+        assert_eq!(
+            get_versioned(&store, "ns", "binary").unwrap(),
+            Some(vec![0, 0xff, 0xfe, 1])
+        );
+        assert_eq!(
+            get_versioned(&store, "ns", "nested-magic").unwrap(),
+            Some(b"prefix WCS1 inside".to_vec())
+        );
+        assert_eq!(
+            get_versioned(&store, "ns", "already").unwrap(),
+            Some(b"new-format".to_vec())
+        );
+        assert_eq!(get_versioned(&store, "ns", "absent").unwrap(), None);
+
+        // Second run migrates nothing and changes no bytes.
+        let before: Vec<_> = store
+            .list_keys("ns")
+            .unwrap()
+            .iter()
+            .map(|k| store.get("ns", k).unwrap())
+            .collect();
+        let again = migrate_namespace(&store, "ns").unwrap();
+        assert_eq!(
+            again,
+            MigrationReport {
+                scanned: 4,
+                migrated: 0,
+                already_enveloped: 4
+            }
+        );
+        let after: Vec<_> = store
+            .list_keys("ns")
+            .unwrap()
+            .iter()
+            .map(|k| store.get("ns", k).unwrap())
+            .collect();
+        assert_eq!(before, after);
+    }
+
+    #[test]
+    fn rollback_restores_exact_legacy_bytes() {
+        let store = MemoryStore::new();
+        let originals: Vec<(&str, Vec<u8>)> = vec![
+            ("a", b"hello".to_vec()),
+            ("b", Vec::new()),
+            ("c", vec![0, 1, 2, 0xff]),
+        ];
+        for (key, value) in &originals {
+            store.put("ns", key, value.clone()).unwrap();
+        }
+        migrate_namespace(&store, "ns").unwrap();
+        let report = rollback_namespace(&store, "ns").unwrap();
+        assert_eq!(
+            report,
+            RollbackReport {
+                scanned: 3,
+                rolled_back: 3,
+                already_legacy: 0
+            }
+        );
+        for (key, value) in &originals {
+            assert_eq!(store.get("ns", key).unwrap().as_ref(), Some(value));
+        }
+        // Rollback is idempotent too.
+        let again = rollback_namespace(&store, "ns").unwrap();
+        assert_eq!(
+            again,
+            RollbackReport {
+                scanned: 3,
+                rolled_back: 0,
+                already_legacy: 3
+            }
+        );
+    }
+
+    #[test]
+    fn corrupt_envelope_aborts_before_any_write() {
+        let store = MemoryStore::new();
+        store.put("ns", "aaa-legacy", b"raw".to_vec()).unwrap();
+        let mut corrupt = encode_envelope(b"payload");
+        let last = corrupt.len() - 1;
+        corrupt[last] ^= 1;
+        store.put("ns", "zzz-corrupt", corrupt.clone()).unwrap();
+
+        let err = migrate_namespace(&store, "ns").unwrap_err();
+        assert!(matches!(
+            err,
+            MigrationError::Envelope {
+                ref key,
+                error: EnvelopeError::ChecksumMismatch
+            } if key == "zzz-corrupt"
+        ));
+        // Two-phase: the legacy value sorted before the corrupt one
+        // was not wrapped either.
+        assert_eq!(
+            store.get("ns", "aaa-legacy").unwrap(),
+            Some(b"raw".to_vec())
+        );
+        assert_eq!(store.get("ns", "zzz-corrupt").unwrap(), Some(corrupt));
+        // Rollback fails closed the same way.
+        assert!(rollback_namespace(&store, "ns").is_err());
+        // And a versioned read names the corruption instead of
+        // returning the raw envelope bytes as if they were data.
+        assert!(matches!(
+            get_versioned(&store, "ns", "zzz-corrupt"),
+            Err(MigrationError::Envelope { .. })
+        ));
+    }
+
+    #[test]
+    fn reserved_prefix_legacy_value_fails_closed() {
+        let store = MemoryStore::new();
+        // Raw legacy bytes that collide with the reserved prefix are
+        // never guessed at; the explicit escape hatch is
+        // put_versioned with the same payload.
+        store
+            .put("ns", "k", b"WCS1-not-really-an-envelope".to_vec())
+            .unwrap();
+        assert!(migrate_namespace(&store, "ns").is_err());
+        put_versioned(&store, "ns", "k", b"WCS1-not-really-an-envelope").unwrap();
+        assert_eq!(
+            get_versioned(&store, "ns", "k").unwrap(),
+            Some(b"WCS1-not-really-an-envelope".to_vec())
+        );
+        assert_eq!(migrate_namespace(&store, "ns").unwrap().migrated, 0);
+    }
+
+    #[test]
+    fn unsupported_version_is_not_migrated_or_rolled_back() {
+        let store = MemoryStore::new();
+        let mut future = encode_envelope(b"from-the-future");
+        future[3] = b'9';
+        store.put("ns", "k", future.clone()).unwrap();
+        assert!(matches!(
+            migrate_namespace(&store, "ns"),
+            Err(MigrationError::Envelope {
+                error: EnvelopeError::UnsupportedVersion(9),
+                ..
+            })
+        ));
+        assert!(rollback_namespace(&store, "ns").is_err());
+        assert_eq!(store.get("ns", "k").unwrap(), Some(future));
+    }
+
+    #[test]
+    fn file_store_migration_survives_reopen() {
+        let dir = temp_dir(1);
+        {
+            let store = FileStore::new(&dir).unwrap();
+            store
+                .put("audit", "log", b"WCA1-legacy-bytes".to_vec())
+                .unwrap();
+            store.put("audit", "empty", Vec::new()).unwrap();
+            assert_eq!(migrate_namespace(&store, "audit").unwrap().migrated, 2);
+        }
+        {
+            // A fresh process opening the same directory reads the
+            // migrated values and can still roll them back.
+            let store = FileStore::new(&dir).unwrap();
+            assert_eq!(
+                get_versioned(&store, "audit", "log").unwrap(),
+                Some(b"WCA1-legacy-bytes".to_vec())
+            );
+            assert_eq!(rollback_namespace(&store, "audit").unwrap().rolled_back, 2);
+            assert_eq!(
+                store.get("audit", "log").unwrap(),
+                Some(b"WCA1-legacy-bytes".to_vec())
+            );
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn empty_namespace_and_invalid_names() {
+        let store = MemoryStore::new();
+        assert_eq!(
+            migrate_namespace(&store, "nothing-here").unwrap(),
+            MigrationReport::default()
+        );
+        assert_eq!(
+            rollback_namespace(&store, "nothing-here").unwrap(),
+            RollbackReport::default()
+        );
+        assert!(matches!(
+            migrate_namespace(&store, ""),
+            Err(MigrationError::Storage(_))
+        ));
+        assert!(matches!(
+            get_versioned(&store, "ns", "a/b"),
+            Err(MigrationError::Storage(_))
+        ));
+        assert!(matches!(
+            put_versioned(&store, "ns", "", b"x"),
+            Err(MigrationError::Storage(_))
+        ));
+    }
+
+    #[test]
+    fn migration_error_is_std_error_with_display() {
+        let err: Box<dyn std::error::Error> = Box::new(MigrationError::Envelope {
+            key: "k".to_string(),
+            error: EnvelopeError::ChecksumMismatch,
+        });
+        assert_eq!(
+            err.to_string(),
+            "invalid envelope at key \"k\": storage envelope checksum mismatch"
+        );
+        assert!(err.source().is_some());
+        assert_eq!(
+            EnvelopeError::UnsupportedVersion(2).to_string(),
+            "unsupported storage envelope version: 2"
+        );
+    }
+}
