@@ -155,6 +155,37 @@ serde = { path = "vendor/serde" }
             any("unsafe" in f for f in self.failures(lib_rs="pub unsafe fn f() {}\n"))
         )
 
+    def test_package_alias_impersonating_uniffi_fails(self):
+        root = ROOT_MANIFEST.replace(
+            'uniffi = "0.28"', 'uniffi = { package = "other-crate", version = "0.28" }'
+        )
+        self.assertTrue(
+            any("package" in f for f in self.failures(root_manifest=root))
+        )
+
+    def test_package_alias_impersonating_camino_fails(self):
+        bindings = BINDINGS_MANIFEST.replace(
+            "camino = { workspace = true, optional = true }",
+            'camino = { package = "other-crate", workspace = true, optional = true }',
+        )
+        self.assertTrue(any("package" in f for f in self.failures(bindings=bindings)))
+
+    def test_registry_source_fails(self):
+        root = ROOT_MANIFEST.replace(
+            'uniffi = "0.28"',
+            'uniffi = { version = "0.28", registry = "evil-registry" }',
+        )
+        self.assertTrue(
+            any("registry" in f for f in self.failures(root_manifest=root))
+        )
+
+    def test_registry_index_source_fails(self):
+        wc_a = WC_A_MANIFEST + """
+[target.'cfg(unix)'.dependencies]
+uniffi = { workspace = true, registry-index = "https://example.invalid/index" }
+"""
+        self.assertTrue(any("registry" in f for f in self.failures(wc_a=wc_a)))
+
     def test_missing_lint_inheritance_fails(self):
         wc_a = WC_A_MANIFEST.replace("[lints]\nworkspace = true\n", "")
         self.assertTrue(any("lints" in f for f in self.failures(wc_a=wc_a)))

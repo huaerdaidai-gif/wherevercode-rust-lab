@@ -14,7 +14,8 @@ Stdlib only. Fails (exit 1) when any of these invariants break:
   `wc-bindings` only, and workspace-internal crates verified against the
   real member set (a `wc-*` name alone proves nothing; the reference must
   resolve through `workspace = true` or a path to that member);
-- no git dependencies and no `[patch]` / `[replace]` source redirection
+- no git/registry/registry-index dependency sources, no `package` renames
+  impersonating another crate, and no `[patch]` / `[replace]` redirection
   in any workspace manifest (root or member).
 
 Transitive dependencies of the allowlisted crates are out of scope for this
@@ -89,9 +90,33 @@ def audit(root):
 
     def check_dependency(owner, owner_dir, location, name, spec):
         where = f"{owner} [{location}]"
-        if isinstance(spec, dict) and "git" in spec:
-            fail(f"{where}: git dependency '{name}' is not allowed")
-            return
+        if isinstance(spec, dict):
+            # The table key is only a local name; Cargo resolves the
+            # `package` field when present. A renamed dependency must never
+            # impersonate an allowlisted or internal crate.
+            package = spec.get("package")
+            if package is not None and package != name:
+                fail(
+                    f"{where}: dependency '{name}' renames package to "
+                    f"'{package}'; package must be absent or equal the key"
+                )
+                return
+            # Source keys are allowlisted, not blocklisted: only the
+            # default crates.io registry (no registry / registry-index),
+            # workspace inheritance, or an internal path may resolve a
+            # dependency. Any other key fails closed.
+            allowed_keys = {
+                "version", "workspace", "path", "optional", "features",
+                "default-features", "package",
+            }
+            unknown = sorted(set(spec) - allowed_keys)
+            if unknown:
+                fail(
+                    f"{where}: dependency '{name}' uses disallowed source "
+                    f"keys {unknown} (git/registry/registry-index sources "
+                    "are not audited)"
+                )
+                return
         if name in member_dirs:
             # Internal crate: the reference must resolve to that member,
             # either via the workspace table or an exact path.

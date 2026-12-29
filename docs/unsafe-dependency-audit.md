@@ -37,9 +37,11 @@ cases run in CI via `scripts/test_audit_unsafe_deps.py`.
     All internal crates are now declared once in
     `[workspace.dependencies]` and referenced with `workspace = true`
     (previously `wc-integration-tests` repeated path dependencies).
-- **No source redirection.** No git dependencies, no `[patch]`, no
-  `[replace]` anywhere in the workspace manifests; the audit script
-  rejects all three.
+- **No source redirection.** No git, `registry`, or `registry-index`
+  dependency sources (the default crates.io registry is the only audited
+  external source), no `package` renames impersonating another crate, and
+  no `[patch]` / `[replace]` anywhere in the workspace manifests; the
+  audit script rejects all of them by allowlisting dependency-spec keys.
 
 ## Residual risks, stated plainly
 
