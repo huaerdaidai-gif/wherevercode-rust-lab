@@ -41,7 +41,7 @@ The product repo stays untouched until a module proves itself here.
 |---|---|---|---|
 | 0 | Sandbox repo, license, CI | — | ✅ |
 | 1 | `wc-task-core` task state machine | contract fixtures, illegal transitions rejected | ✅ PR #1 |
-| 2 | UniFFI bindings Android/iOS + async/lifecycle probe | both ends same results, package size measured | FFI surface merged (`wc-bindings`); shell-prep branch in flight; real-device NOT_RUN |
+| 2 | UniFFI bindings Android/iOS + async/lifecycle probe | both ends same results, package size measured | FFI surface + shell prep merged (`wc-bindings` staticlib/bindgen); real-device NOT_RUN |
 | 3 | Graduate core into main repo `core-rust/`, dual-run | differential tests vs old implementation | not started; crates stay in this lab until proven |
 | 4 | Rust Hand execution core | real device, screen-off, recovery, emergency stop | `wc-hand` decision core merged; real-device NOT_RUN |
 | 5 | Rust Server, module by module | API/DB compatibility, lossless migration + rollback | `wc-task-server` / `wc-channel` / `wc-audit` / `wc-storage` / `wc-gateway` / `wc-protocol` merged as pure layers; no deployment, real-device NOT_RUN |
@@ -64,7 +64,7 @@ does not start.
 | `wc-storage` | Local storage abstraction: `Store` trait with in-memory and atomic file implementations | none |
 | `wc-gateway` | Outbound gateway rule engine: routing decisions, subscription node selection/failover and config validation, no network IO | none |
 | `wc-protocol` | Agent wire protocol: framed messages (magic + version + type + length + payload) with CRC32 integrity | none |
-| `wc-bindings` | UniFFI FFI boundary for the Android and iOS shells: task state, stable error codes and handle lifecycle | `uniffi` 0.28 |
+| `wc-bindings` | UniFFI FFI boundary for the Android and iOS shells: task state, stable error codes and handle lifecycle | `uniffi` 0.28, `wc-task-core` |
 
 Workspace conventions: shared `version` / `edition` / `license` /
 `rust-version` live in the root `Cargo.toml` `[workspace.package]`,
