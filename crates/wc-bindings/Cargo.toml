@@ -5,7 +5,22 @@ edition.workspace = true
 license.workspace = true
 
 [lib]
-crate-type = ["cdylib", "rlib"]
+# cdylib: Android .so loaded by the Kotlin/JNA bindings.
+# staticlib: iOS .a linked into the XCFramework used by the Swift bindings.
+# rlib: host-side cargo test/clippy and Rust consumers.
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[features]
+# Enables the uniffi-bindgen binary used to generate Kotlin/Swift bindings
+# from the built library. Off by default so shell builds do not compile the
+# bindgen dependency tree into the shipped library.
+bindgen = ["uniffi/bindgen", "dep:camino"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]
 
 [dependencies]
 uniffi = "0.28"
+camino = { version = "1", optional = true }
