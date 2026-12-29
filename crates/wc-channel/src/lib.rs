@@ -328,7 +328,11 @@ impl WakeEvent {
         // The wake must be addressed to the seat its dedup key names,
         // otherwise idempotency would be tracked against the wrong seat.
         if event.dedup_key.seat_id() != event.seat_id {
-            return Err(SignalError::NotMentionTarget);
+            // Restore the original public error variant for this
+            // constructor: a dedup key naming another seat is an
+            // invalid dedup_key.seat_id, not a mention-target failure
+            // (that variant belongs to `from_mention`).
+            return Err(SignalError::IdInvalidChars("dedup_key.seat_id"));
         }
         Ok(event)
     }
@@ -464,12 +468,14 @@ impl ChannelSequence {
 /// increase (gaps are allowed: a lost message must not wedge the
 /// channel). Re-observing the last number is
 /// [`SignalError::DuplicateSequence`]; going backwards is
-/// [`SignalError::SequenceOutOfOrder`]. A rejected observation never
+/// [`SignalError::SequenceOutOfOrder`]; re-observing any previously
+/// accepted sequence (not just the last) is a duplicate. A rejected observation never
 /// advances the tracker, so a replayed or reordered frame cannot
 /// poison later in-order frames. Channels are fully isolated.
 #[derive(Debug, Default)]
 pub struct SequenceTracker {
     last_by_channel: HashMap<String, u64>,
+    seen_by_channel: HashMap<String, HashSet<u64>>,
 }
 
 impl SequenceTracker {
@@ -480,13 +486,20 @@ impl SequenceTracker {
     /// Observe one position; on success it becomes the channel's
     /// last accepted sequence.
     pub fn observe(&mut self, position: &ChannelSequence) -> Result<(), SignalError> {
+        // A sequence accepted before in this channel is a duplicate,
+        // even if it is no longer the last one; a never-accepted
+        // sequence below the last accepted one is merely out of order.
+        if self
+            .seen_by_channel
+            .get(position.channel_id())
+            .is_some_and(|seen| seen.contains(&position.seq()))
+        {
+            return Err(SignalError::DuplicateSequence {
+                channel_id: position.channel_id().to_owned(),
+                seq: position.seq(),
+            });
+        }
         if let Some(&last) = self.last_by_channel.get(position.channel_id()) {
-            if position.seq() == last {
-                return Err(SignalError::DuplicateSequence {
-                    channel_id: position.channel_id().to_owned(),
-                    seq: position.seq(),
-                });
-            }
             if position.seq() < last {
                 return Err(SignalError::SequenceOutOfOrder {
                     channel_id: position.channel_id().to_owned(),
@@ -495,6 +508,10 @@ impl SequenceTracker {
                 });
             }
         }
+        self.seen_by_channel
+            .entry(position.channel_id().to_owned())
+            .or_default()
+            .insert(position.seq());
         self.last_by_channel
             .insert(position.channel_id().to_owned(), position.seq());
         Ok(())
@@ -661,7 +678,7 @@ mod tests {
         let key = DedupKey::new("chan-1", "msg-1", "muse3").unwrap();
         assert_eq!(
             WakeEvent::new("muse2", WakeReason::Mention, key, 1),
-            Err(SignalError::NotMentionTarget)
+            Err(SignalError::IdInvalidChars("dedup_key.seat_id"))
         );
     }
 
@@ -780,6 +797,42 @@ mod tests {
         );
         assert_eq!(tracker.last_seq("chan-1"), Some(7));
         tracker.observe(&seq("chan-1", 8)).unwrap();
+    }
+
+    #[test]
+    fn sequence_historical_duplicate_distinguished_from_out_of_order() {
+        let mut tracker = SequenceTracker::new();
+        tracker.observe(&seq("chan-1", 1)).unwrap();
+        tracker.observe(&seq("chan-1", 3)).unwrap();
+        // 1 was accepted before: historical duplicate, not out of order.
+        assert_eq!(
+            tracker.observe(&seq("chan-1", 1)),
+            Err(SignalError::DuplicateSequence {
+                channel_id: "chan-1".to_owned(),
+                seq: 1,
+            })
+        );
+        // 2 was never accepted and is below last: plain out of order.
+        assert_eq!(
+            tracker.observe(&seq("chan-1", 2)),
+            Err(SignalError::SequenceOutOfOrder {
+                channel_id: "chan-1".to_owned(),
+                last: 3,
+                got: 2,
+            })
+        );
+        // Rejected observations are not recorded as seen: retrying 2
+        // is still out of order, never a duplicate.
+        assert_eq!(
+            tracker.observe(&seq("chan-1", 2)),
+            Err(SignalError::SequenceOutOfOrder {
+                channel_id: "chan-1".to_owned(),
+                last: 3,
+                got: 2,
+            })
+        );
+        assert_eq!(tracker.last_seq("chan-1"), Some(3));
+        tracker.observe(&seq("chan-1", 4)).unwrap();
     }
 
     #[test]
