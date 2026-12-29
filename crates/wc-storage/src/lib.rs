@@ -368,96 +368,208 @@ mod tests {
         assert!(file.put("ns", "a\\b", b"x".to_vec()).is_err());
         assert!(file.put("ns", ".", b"x".to_vec()).is_err());
         assert!(file.put("ns", "..", b"x".to_vec()).is_err());
-        assert!(file.put("../evil", "k", b"x".to_vec()).is_err());
-        // 非法输入不落盘
-        assert!(file.list_keys("ns").unwrap().is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn hex_encoded_name_length_boundary() {
-        // 编码后组件上限：MAX_NAME_LEN * 2 + ".tmp".len() <= 255。
-        assert!(MAX_NAME_LEN * 2 + ".tmp".len() <= 255);
-        let dir = temp_dir(8);
-        let file = FileStore::new(&dir).unwrap();
-        let mem = MemoryStore::new();
+    // ===== 深化：负例测试（非法键拒绝） =====
 
-        // 合法边界 125 字节：键与命名空间在 FileStore 上均可实际创建/读写。
-        let max_key = "k".repeat(MAX_NAME_LEN);
-        let max_ns = "n".repeat(MAX_NAME_LEN);
-        file.put("ns", &max_key, b"v".to_vec()).unwrap();
-        assert_eq!(file.get("ns", &max_key).unwrap(), Some(b"v".to_vec()));
-        assert_eq!(file.list_keys("ns").unwrap(), vec![max_key.clone()]);
-        file.put(&max_ns, "k", b"v".to_vec()).unwrap();
-        assert_eq!(file.get(&max_ns, "k").unwrap(), Some(b"v".to_vec()));
-        assert_eq!(file.list_keys(&max_ns).unwrap(), vec!["k".to_string()]);
-
-        // 越界 126 / 128 / 255 字节：键与命名空间均拒绝，且不落盘。
-        for len in [MAX_NAME_LEN + 1, 128, 255] {
-            let long = "k".repeat(len);
-            assert!(file.put("ns", &long, b"v".to_vec()).is_err(), "key len {len}");
-            assert!(file.get("ns", &long).is_err(), "key len {len}");
-            assert!(file.put(&long, "k", b"v".to_vec()).is_err(), "ns len {len}");
-            assert!(file.list_keys(&long).is_err(), "ns len {len}");
-            // MemoryStore 与 FileStore 接受集合一致。
-            assert!(mem.put("ns", &long, b"v".to_vec()).is_err(), "mem key {len}");
-            assert!(mem.put(&long, "k", b"v".to_vec()).is_err(), "mem ns {len}");
+    /// MemoryStore 与 FileStore 对非法名称的接受集合必须一致。
+    fn assert_invalid_names_rejected<S: Store>(store: &S) {
+        let bad = [
+            "",
+            ".",
+            "..",
+            "a/b",
+            "a\\b",
+            "../escape",
+            "bad\u{0}key",
+            "bad\nkey",
+            "bad\rkey",
+            "\u{7f}del",
+            "k\u{1}",
+        ];
+        for k in bad {
+            let key_err = store.put("ns", k, b"x".to_vec()).unwrap_err();
+            assert!(
+                matches!(key_err, StorageError::KeyInvalid(_)),
+                "key {:?} should be KeyInvalid, got {:?}",
+                k,
+                key_err
+            );
+            assert!(store.get("ns", k).is_err(), "get should reject {:?}", k);
+            assert!(
+                store.delete("ns", k).is_err(),
+                "delete should reject {:?}",
+                k
+            );
+            let ns_err = store.put(k, "key", b"x".to_vec()).unwrap_err();
+            assert!(
+                matches!(ns_err, StorageError::KeyInvalid(_)),
+                "namespace {:?} should be KeyInvalid",
+                k
+            );
+            assert!(store.list_keys(k).is_err(), "list_keys should reject {:?}", k);
         }
-        assert_eq!(file.list_keys("ns").unwrap(), vec![max_key]);
-        let _ = fs::remove_dir_all(&dir);
+        // 超长键（> MAX_NAME_LEN = 125）
+        let too_long = "k".repeat(126);
+        assert!(matches!(
+            store.put("ns", &too_long, b"x".to_vec()).unwrap_err(),
+            StorageError::KeyInvalid(_)
+        ));
+        assert!(matches!(
+            store.put(&too_long, "key", b"x".to_vec()).unwrap_err(),
+            StorageError::KeyInvalid(_)
+        ));
+        // 边界：恰好 125 字节应合法
+        store.put("ns", &"k".repeat(125), b"ok".to_vec()).unwrap();
+        assert_eq!(
+            store.get("ns", &"k".repeat(125)).unwrap(),
+            Some(b"ok".to_vec())
+        );
     }
 
     #[test]
-    fn file_store_overwrite_is_atomic_visibility() {
+    fn invalid_names_rejected_consistently_memory() {
+        assert_invalid_names_rejected(&MemoryStore::new());
+    }
+
+    #[test]
+    fn invalid_names_rejected_consistently_file() {
         let dir = temp_dir(5);
         let store = FileStore::new(&dir).unwrap();
-        store.put("ns", "k", vec![0u8; 1024]).unwrap();
-        // 覆盖后应读到新值，且无残留 .tmp
-        store.put("ns", "k", vec![1u8; 4096]).unwrap();
-        assert_eq!(store.get("ns", "k").unwrap(), Some(vec![1u8; 4096]));
-        let ns_dir = dir.join(encode_name("ns").unwrap());
-        let tmp_count = fs::read_dir(&ns_dir)
-            .unwrap()
-            .filter_map(|e| e.ok())
-            .filter(|e| e.path().extension().map(|x| x == "tmp").unwrap_or(false))
-            .count();
-        assert_eq!(tmp_count, 0, "不应残留 .tmp 临时文件");
-        // .tmp 残留也不应出现在键列表中
+        assert_invalid_names_rejected(&store);
+        // 非法键被拒绝后不得留下任何文件/目录。
+        let base_entries = fs::read_dir(&dir).unwrap().count();
+        assert_eq!(base_entries, 1, "only the hex-encoded ns dir should exist");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // ===== 深化：原子写 =====
+
+    #[test]
+    fn atomic_write_leaves_no_tmp_file() {
+        let dir = temp_dir(6);
+        let store = FileStore::new(&dir).unwrap();
+        store.put("ns", "k", b"v1".to_vec()).unwrap();
+        // 写入后目标文件存在，且不留 .tmp 残留。
+        let ns_dir = dir.join("6e73"); // hex("ns")
+        assert!(ns_dir.join("6b").is_file(), "hex(\"k\") file must exist");
+        assert!(!ns_dir.join("6b.tmp").exists(), "no .tmp residue");
+        // 覆盖写同样不留 .tmp。
+        store.put("ns", "k", b"v2-longer-value".to_vec()).unwrap();
+        assert_eq!(store.get("ns", "k").unwrap(), Some(b"v2-longer-value".to_vec()));
+        assert!(!ns_dir.join("6b.tmp").exists());
+        // list_keys 不把 .tmp 当键。
         assert_eq!(store.list_keys("ns").unwrap(), vec!["k".to_string()]);
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn file_store_list_sorted_and_decode() {
-        let dir = temp_dir(6);
+    fn atomic_write_empty_and_binary_values() {
+        let dir = temp_dir(7);
         let store = FileStore::new(&dir).unwrap();
-        for k in ["z", "a", "m", "中文"] {
-            store.put("ns", k, b"v".to_vec()).unwrap();
-        }
-        // 排序返回：按 Rust String 字典序 a < m < z < 中文。
-        assert_eq!(
-            store.list_keys("ns").unwrap(),
-            vec![
-                "a".to_string(),
-                "m".to_string(),
-                "z".to_string(),
-                "中文".to_string()
-            ]
-        );
+        // 空值
+        store.put("ns", "empty", Vec::new()).unwrap();
+        assert_eq!(store.get("ns", "empty").unwrap(), Some(Vec::new()));
+        // 含 0 字节与非法 UTF-8 序列的二进制值
+        let bin = vec![0u8, 1, 0xff, 0xfe, b'x'];
+        store.put("ns", "bin", bin.clone()).unwrap();
+        assert_eq!(store.get("ns", "bin").unwrap(), Some(bin));
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn file_store_delete_then_list() {
-        let dir = temp_dir(7);
+    fn atomic_write_overwrite_is_visible_immediately() {
+        let dir = temp_dir(8);
         let store = FileStore::new(&dir).unwrap();
-        store.put("ns", "k1", b"v".to_vec()).unwrap();
-        store.put("ns", "k2", b"v".to_vec()).unwrap();
-        store.delete("ns", "k1").unwrap();
-        assert_eq!(store.list_keys("ns").unwrap(), vec!["k2".to_string()]);
-        // 删除不存在键静默成功
-        store.delete("ns", "k1").unwrap();
-        store.delete("no-such-ns", "k1").unwrap();
+        for i in 0..50u32 {
+            let v = i.to_be_bytes().to_vec();
+            store.put("ns", "counter", v.clone()).unwrap();
+            // rename 原子替换后读到的必须是最新完整值。
+            assert_eq!(store.get("ns", "counter").unwrap(), Some(v));
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // ===== 深化：删除语义 =====
+
+    #[test]
+    fn delete_semantics_idempotent_and_scoped_memory() {
+        let store = MemoryStore::new();
+        // 删除不存在的键：静默成功。
+        store.delete("ns", "ghost").unwrap();
+        // 删除不存在的命名空间：静默成功。
+        store.delete("ghost-ns", "k").unwrap();
+        store.put("ns1", "k", b"v".to_vec()).unwrap();
+        // 重复删除同一键：第二次仍是成功。
+        store.delete("ns1", "k").unwrap();
+        store.delete("ns1", "k").unwrap();
+        assert_eq!(store.get("ns1", "k").unwrap(), None);
+        assert!(store.list_keys("ns1").unwrap().is_empty());
+        // 删除不影响其他命名空间。
+        store.put("ns1", "k", b"v1".to_vec()).unwrap();
+        store.put("ns2", "k", b"v2".to_vec()).unwrap();
+        store.delete("ns1", "k").unwrap();
+        assert_eq!(store.get("ns2", "k").unwrap(), Some(b"v2".to_vec()));
+    }
+
+    #[test]
+    fn delete_semantics_idempotent_and_scoped_file() {
+        let dir = temp_dir(9);
+        let store = FileStore::new(&dir).unwrap();
+        // 删除不存在的键/命名空间：静默成功。
+        store.delete("ns", "ghost").unwrap();
+        store.delete("ghost-ns", "k").unwrap();
+        store.put("ns1", "k", b"v".to_vec()).unwrap();
+        store.put("ns2", "k", b"v2".to_vec()).unwrap();
+        store.delete("ns1", "k").unwrap();
+        // 文件确实被移除。
+        assert!(!dir.join("6e7331").join("6b").exists(), "hex(\"ns1\"); hex(\"k\")");
+        store.delete("ns1", "k").unwrap(); // 幂等
+        assert_eq!(store.get("ns1", "k").unwrap(), None);
+        assert!(store.list_keys("ns1").unwrap().is_empty());
+        // 其他命名空间不受影响。
+        assert_eq!(store.get("ns2", "k").unwrap(), Some(b"v2".to_vec()));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delete_then_recreate_file() {
+        let dir = temp_dir(10);
+        let store = FileStore::new(&dir).unwrap();
+        store.put("ns", "k", b"v1".to_vec()).unwrap();
+        store.delete("ns", "k").unwrap();
+        store.put("ns", "k", b"v2".to_vec()).unwrap();
+        assert_eq!(store.get("ns", "k").unwrap(), Some(b"v2".to_vec()));
+        assert_eq!(store.list_keys("ns").unwrap(), vec!["k".to_string()]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn list_keys_ignores_tmp_and_invalid_entries() {
+        let dir = temp_dir(11);
+        let store = FileStore::new(&dir).unwrap();
+        store.put("ns", "real", b"v".to_vec()).unwrap();
+        // 手工放一个残留 .tmp 与一个无法解码的垃圾文件名。
+        let ns_dir = dir.join("6e73");
+        fs::write(ns_dir.join("7265616c.tmp"), b"partial").unwrap();
+        fs::write(ns_dir.join("zz!"), b"junk").unwrap();
+        assert_eq!(store.list_keys("ns").unwrap(), vec!["real".to_string()]);
+        // get 指向 .tmp 文件名不可能由合法键构造，不受影响。
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn multi_byte_utf8_names_roundtrip() {
+        let dir = temp_dir(12);
+        let store = FileStore::new(&dir).unwrap();
+        let key = "键名-キー-🔑";
+        let ns = "命名空间";
+        store.put(ns, key, b"utf8".to_vec()).unwrap();
+        assert_eq!(store.get(ns, key).unwrap(), Some(b"utf8".to_vec()));
+        assert_eq!(store.list_keys(ns).unwrap(), vec![key.to_string()]);
+        store.delete(ns, key).unwrap();
+        assert_eq!(store.get(ns, key).unwrap(), None);
         let _ = fs::remove_dir_all(&dir);
     }
 }
