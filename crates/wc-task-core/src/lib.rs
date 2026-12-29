@@ -38,6 +38,14 @@ impl State {
         }
     }
 
+    /// Parse a canonical wire name, returning an explicit error that
+    /// carries the offending input. Matching is exact: case, surrounding
+    /// whitespace, NUL and non-ASCII bytes are all rejected, never trimmed
+    /// or normalised.
+    pub fn parse(s: &str) -> Result<State, StateParseError> {
+        State::from_str(s).ok_or_else(|| StateParseError { input: s.to_owned() })
+    }
+
     /// Parse a canonical wire name. Unknown names return `None`.
     #[allow(clippy::should_implement_trait)]
     pub fn from_str(s: &str) -> Option<State> {
@@ -51,6 +59,28 @@ impl State {
             "cancelled" => Some(State::Cancelled),
             _ => None,
         }
+    }
+}
+
+/// Error returned by [`State::parse`] for a non-canonical state name.
+/// Carries the original input verbatim for diagnostics.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StateParseError {
+    pub input: String,
+}
+
+impl std::fmt::Display for StateParseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "unknown task state: {:?}", self.input)
+    }
+}
+
+impl std::error::Error for StateParseError {}
+
+impl std::str::FromStr for State {
+    type Err = StateParseError;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        State::parse(s)
     }
 }
 
