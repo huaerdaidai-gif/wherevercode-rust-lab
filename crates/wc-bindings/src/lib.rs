@@ -358,6 +358,10 @@ mod tests {
             allocate_id_from(&test_counter),
             Err(BindingError::HandleIdExhausted)
         ));
+        assert!(matches!(
+            allocate_id_from(&test_counter),
+            Err(BindingError::HandleIdExhausted)
+        ));
         assert_eq!(test_counter.load(Ordering::Acquire), 0);
     }
 }
