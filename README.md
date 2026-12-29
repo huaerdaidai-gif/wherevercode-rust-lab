@@ -78,9 +78,13 @@ cargo fmt --all -- --check
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+cargo bench -p wc-protocol -p wc-channel -p wc-task-core -p wc-storage --benches
 ```
 
-CI runs all four on Linux, macOS and Windows.
+CI runs all of these on Linux, macOS and Windows. The seeded
+fuzz/property suites and the deterministic perf benches for
+`wc-protocol`, `wc-channel`, `wc-task-core` and `wc-storage` are
+described in [docs/fuzz-property-perf.md](docs/fuzz-property-perf.md).
 
 ## Rules
 
