@@ -591,24 +591,33 @@ mod tests {
         let mut bad_count = bytes.clone();
         bad_count[4..12].copy_from_slice(&u64::MAX.to_le_bytes());
         assert_eq!(AuditLog::from_bytes(&bad_count), Err(DecodeError::Truncated));
-        // Invalid UTF-8 in any string field payload is rejected: replace
-        // a single payload byte with 0xFF, keeping every length field
-        // (and the total length) unchanged, so only UTF-8 validity fails.
-        for field in [b"alice".as_slice(), b"login".as_slice(), b"from 10.0.0.1".as_slice()] {
-            let pos = bytes
-                .windows(field.len())
-                .position(|w| w == field)
-                .expect("field payload");
-            let mut bad_utf8 = bytes.clone();
-            bad_utf8[pos] = 0xFF;
-            assert_eq!(bad_utf8.len(), bytes.len());
+    }
+
+    #[test]
+    fn from_bytes_rejects_invalid_utf8() {
+        // Corrupt each string field of the first entry in turn with a
+        // byte that can never appear in valid UTF-8; decoding must
+        // fail closed with InvalidUtf8, not lossy-replace or panic.
+        let bytes = sample_log().to_bytes();
+        let fields: [&[u8]; 3] = [b"alice", b"login", b"from 10.0.0.1"];
+        for needle in fields {
+            let mut bad = bytes.clone();
+            let pos = bad
+                .windows(needle.len())
+                .position(|w| w == needle)
+                .expect("field present");
+            bad[pos] = 0xFF;
             assert_eq!(
-                AuditLog::from_bytes(&bad_utf8),
+                AuditLog::from_bytes(&bad),
                 Err(DecodeError::InvalidUtf8),
-                "field {:?}",
-                String::from_utf8_lossy(field)
+                "field {needle:?}"
             );
         }
+        // A lone continuation byte inside a field is also rejected.
+        let mut bad = bytes;
+        let pos = bad.windows(5).position(|w| w == b"alice").expect("actor");
+        bad[pos + 1] = 0x80;
+        assert_eq!(AuditLog::from_bytes(&bad), Err(DecodeError::InvalidUtf8));
     }
 
     #[test]
