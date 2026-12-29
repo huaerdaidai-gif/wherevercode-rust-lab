@@ -328,7 +328,7 @@ impl WakeEvent {
         // The wake must be addressed to the seat its dedup key names,
         // otherwise idempotency would be tracked against the wrong seat.
         if event.dedup_key.seat_id() != event.seat_id {
-            return Err(SignalError::IdInvalidChars("dedup_key.seat_id"));
+            return Err(SignalError::NotMentionTarget);
         }
         Ok(event)
     }
@@ -661,7 +661,7 @@ mod tests {
         let key = DedupKey::new("chan-1", "msg-1", "muse3").unwrap();
         assert_eq!(
             WakeEvent::new("muse2", WakeReason::Mention, key, 1),
-            Err(SignalError::IdInvalidChars("dedup_key.seat_id"))
+            Err(SignalError::NotMentionTarget)
         );
     }
 
