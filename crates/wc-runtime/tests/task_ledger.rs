@@ -159,6 +159,12 @@ fn crash_between_slots_recovers_newer_backup() {
     // Memory never moved ahead of the completed writes.
     assert_eq!(ledger.generation(), generation_before);
     assert!(ledger.service().list_all().is_empty());
+    // The instance is poisoned: a further mutation from the
+    // stale baseline is refused instead of overwriting the
+    // backup-recovered state.
+    assert!(ledger.needs_reopen());
+    let refused = ledger.mutate(|s| s.start_task(start_req(), 150));
+    assert!(matches!(refused, Err(RuntimeError::TaskLedgerPoisoned)));
     drop(ledger);
 
     // Reopen arbitrates by generation: the newer backup wins,

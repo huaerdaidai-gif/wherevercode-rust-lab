@@ -17,9 +17,11 @@ const BACKUP_KEY: &str = "backup";
 /// ahead of disk; if the backup write landed but the primary
 /// write failed, the mutation is still recovered by the next
 /// [`Self::open`] (the error is ambiguous, like a lost
-/// acknowledgement — reopen before retrying a mutation whose
-/// persist failed, and rely on the ledger's own dispatch/action
-/// idempotency keys to dedupe the retry).
+/// acknowledgement — the instance is then poisoned
+/// ([`Self::needs_reopen`]) and refuses further mutations until
+/// reopened, so a stale baseline can never overwrite the
+/// recovered state; rely on the ledger's own dispatch/action
+/// idempotency keys to dedupe the retry after reopen).
 ///
 /// [`Self::open`] arbitrates the slots by the generation inside
 /// each checksummed snapshot: the higher generation wins and the
@@ -43,6 +45,7 @@ pub struct PersistentTaskService<S: Store> {
     service: TaskService,
     generation: u64,
     recovered_from_backup: bool,
+    poisoned: bool,
 }
 
 fn parse(bytes: &[u8]) -> Result<(TaskService, u64), SnapshotError> {
@@ -71,6 +74,7 @@ impl<S: Store> PersistentTaskService<S> {
                 service: TaskService::new(),
                 generation: 0,
                 recovered_from_backup: false,
+                poisoned: false,
             }),
             (Some(Ok((service, generation))), None) => {
                 store.put(NAMESPACE, BACKUP_KEY, service.to_snapshot_bytes(generation))?;
@@ -79,6 +83,7 @@ impl<S: Store> PersistentTaskService<S> {
                     service,
                     generation,
                     recovered_from_backup: false,
+                    poisoned: false,
                 })
             }
             (None, Some(Ok((service, generation)))) => {
@@ -92,6 +97,7 @@ impl<S: Store> PersistentTaskService<S> {
                     service,
                     generation,
                     recovered_from_backup: true,
+                    poisoned: false,
                 })
             }
             (Some(Ok((primary_service, primary_gen))), Some(Ok((backup_service, backup_gen)))) => {
@@ -102,6 +108,7 @@ impl<S: Store> PersistentTaskService<S> {
                             service: primary_service,
                             generation: primary_gen,
                             recovered_from_backup: false,
+                            poisoned: false,
                         })
                     } else {
                         Err(RuntimeError::CorruptTaskLedger {
@@ -120,6 +127,7 @@ impl<S: Store> PersistentTaskService<S> {
                         service: backup_service,
                         generation: backup_gen,
                         recovered_from_backup: true,
+                        poisoned: false,
                     })
                 } else {
                     store.put(
@@ -132,6 +140,7 @@ impl<S: Store> PersistentTaskService<S> {
                         service: primary_service,
                         generation: primary_gen,
                         recovered_from_backup: false,
+                        poisoned: false,
                     })
                 }
             }
@@ -142,6 +151,7 @@ impl<S: Store> PersistentTaskService<S> {
                     service,
                     generation,
                     recovered_from_backup: false,
+                    poisoned: false,
                 })
             }
             (Some(Err(_)), Some(Ok((service, generation)))) => {
@@ -155,6 +165,7 @@ impl<S: Store> PersistentTaskService<S> {
                     service,
                     generation,
                     recovered_from_backup: true,
+                    poisoned: false,
                 })
             }
             (Some(Err(e)), None) | (None, Some(Err(e))) => Err(RuntimeError::TaskSnapshot(e)),
@@ -187,6 +198,14 @@ impl<S: Store> PersistentTaskService<S> {
         self.recovered_from_backup
     }
 
+    /// Whether a partial write poisoned this instance: disk is
+    /// ahead of memory, mutations are refused with
+    /// [`RuntimeError::TaskLedgerPoisoned`], and the ledger must
+    /// be reopened before further writes.
+    pub fn needs_reopen(&self) -> bool {
+        self.poisoned
+    }
+
     pub fn into_store(self) -> S {
         self.store
     }
@@ -211,6 +230,9 @@ impl<S: Store> PersistentTaskService<S> {
         &mut self,
         apply: impl FnOnce(&mut TaskService) -> R,
     ) -> Result<R, RuntimeError> {
+        if self.poisoned {
+            return Err(RuntimeError::TaskLedgerPoisoned);
+        }
         let current = self.service.to_snapshot_bytes(self.generation);
         let mut next = self.service.clone();
         let result = apply(&mut next);
@@ -223,7 +245,14 @@ impl<S: Store> PersistentTaskService<S> {
             .ok_or(RuntimeError::TaskLedgerGenerationExhausted)?;
         let bytes = next.to_snapshot_bytes(generation);
         self.store.put(NAMESPACE, BACKUP_KEY, bytes.clone())?;
-        self.store.put(NAMESPACE, PRIMARY_KEY, bytes)?;
+        if let Err(error) = self.store.put(NAMESPACE, PRIMARY_KEY, bytes) {
+            // Backup holds the newer ledger while memory is
+            // still old: poison this instance so a later mutation
+            // cannot overwrite the recovered state from the
+            // stale baseline. Reopen arbitrates by generation.
+            self.poisoned = true;
+            return Err(error.into());
+        }
         self.service = next;
         self.generation = generation;
         Ok(result)

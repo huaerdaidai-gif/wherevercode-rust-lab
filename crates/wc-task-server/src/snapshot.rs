@@ -7,7 +7,7 @@
 //!
 //! ```text
 //! "WCT1" | generation u64 LE | next_seq u64 LE | has_pack_agent u8
-//! known_agents: count u64 LE, then strings
+//! known_agents: count u64 LE, then strings in sorted order
 //! tasks:        count u64 LE, then records in creation order
 //! events:       count u64 LE, then events in append order
 //! dispatch:     count u64 LE, then entries sorted by (channel, key)
@@ -179,8 +179,13 @@ impl TaskService {
         w.u64(self.next_seq);
         w.boolean(self.has_pack_agent);
 
-        w.u64(self.known_agents.len() as u64);
-        for agent in &self.known_agents {
+        // Canonical order: registration order is not ledger
+        // state, so the same logical ledger encodes to the same
+        // bytes in every process.
+        let mut agents: Vec<&String> = self.known_agents.iter().collect();
+        agents.sort();
+        w.u64(agents.len() as u64);
+        for agent in agents {
             w.string(agent);
         }
 
@@ -456,6 +461,9 @@ impl TaskService {
         for _ in 0..agent_count {
             let agent = cur.string()?;
             check_id(&agent, "known agent id is invalid")?;
+            if known_agents.last().is_some_and(|last| *last >= agent) {
+                return invalid("known agents are not in canonical order");
+            }
             if !known_set.insert(agent.clone()) {
                 return invalid("duplicate known agent");
             }
@@ -594,9 +602,12 @@ impl TaskService {
                 return invalid("action index epoch is ahead of the task");
             }
             check_id(&caller, "action caller id is invalid")?;
-            if caller != task.assignee_id {
-                return invalid("action caller is not the task assignee");
-            }
+            // The caller is historical: it claimed in its epoch,
+            // and the current assignee may since have changed.
+            // Replay authorization is re-checked against the
+            // current record at claim time, so decode only
+            // requires a known agent here.
+            require_known(&caller, "action caller is not a known agent")?;
             action_index.insert(key, (recorded_task, caller));
         }
 

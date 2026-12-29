@@ -351,3 +351,59 @@ fn invariant_violations_fail_closed_even_with_valid_checksum() {
         SnapshotError::ChecksumMismatch
     );
 }
+
+#[test]
+fn known_agent_registration_order_does_not_change_bytes() {
+    // Canonical encoding: the same logical ledger encodes to the
+    // same bytes regardless of registration order, and decode
+    // rejects a non-canonical (unsorted) agent section.
+    let mut a = TaskService::new();
+    a.register_agent("rev1").unwrap();
+    a.register_agent("dev1").unwrap();
+    let mut b = TaskService::new();
+    b.register_agent("dev1").unwrap();
+    b.register_agent("rev1").unwrap();
+    assert_eq!(a.to_snapshot_bytes(2), b.to_snapshot_bytes(2));
+
+    let mut unsorted = b.to_snapshot_bytes(2);
+    let first = find_nth(&unsorted, b"dev1", 0);
+    let second = find_nth(&unsorted, b"rev1", 0);
+    unsorted[first..first + 4].copy_from_slice(b"rev1");
+    unsorted[second..second + 4].copy_from_slice(b"dev1");
+    fix_checksum(&mut unsorted);
+    assert!(matches!(
+        TaskService::from_snapshot_bytes(&unsorted).unwrap_err(),
+        SnapshotError::InvalidValue(_)
+    ));
+}
+
+#[test]
+fn historical_action_caller_survives_assignee_change() {
+    // Claim, release, then reassign: the historical action
+    // record's caller is the old assignee. Snapshot/restore must
+    // accept it, and replay authorization is re-checked against
+    // the current record (old caller stays invisible).
+    let mut s = svc();
+    let id = s.start_task(start_req(), 100).unwrap();
+    s.claim_task(&id, "dev1", Some("att-1"), 200).unwrap();
+    s.release_task(&id, "dev1", None, Fence::new(), 300)
+        .unwrap();
+
+    // Rewrite the recorded action caller to another known agent,
+    // modelling a history whose caller is no longer the assignee.
+    let mut bytes = s.to_snapshot_bytes(4);
+    let occurrences = bytes.windows(4).filter(|w| *w == b"dev1").count();
+    let at = find_nth(&bytes, b"dev1", occurrences - 1);
+    bytes[at..at + 4].copy_from_slice(b"dev2");
+    fix_checksum(&mut bytes);
+    let (mut restored, _) = TaskService::from_snapshot_bytes(&bytes).unwrap();
+    assert_eq!(restored.get(&id).unwrap().assignee_id(), "dev1");
+    // The historical caller cannot replay into visibility.
+    assert_eq!(
+        restored
+            .claim_task(&id, "dev2", Some("att-1"), 400)
+            .unwrap_err()
+            .code(),
+        "task_not_found"
+    );
+}
