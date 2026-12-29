@@ -72,8 +72,11 @@ shared dependencies in `[workspace.dependencies]`, and every crate
 inherits `[workspace.lints]` (`unsafe_code = "forbid"`).
 `scripts/audit-unsafe-deps.py` (run in CI on Ubuntu) fails the build if
 the unsafe lint or its inheritance drops, if hand-written `unsafe`
-appears under `crates/`, or if a direct external dependency outside the
-audited allowlist (`uniffi`, bindgen-only `camino`) is added; see
+appears under `crates/` (workspace members must resolve inside
+`crates/`; escaping members, symlinks, target paths, and
+`include!`/`#[path]` redirections fail closed), or if a direct external
+dependency outside
+the audited allowlist (`uniffi`, bindgen-only `camino`) is added; see
 `docs/unsafe-dependency-audit.md`.
 
 ## Build
