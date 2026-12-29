@@ -585,6 +585,11 @@ camino = { workspace = true, optional = true }
         for lib_rs in (
             '#[cfg_attr(\n    feature = "x",\n    path = "../../o.rs"\n)]\nmod e;\n',
             '#[cfg_attr(all(unix, feature = "x"), path = "../../o.rs")]\nmod e;\n',
+            # Doubly nested cfg predicate: a one-level-paren regex misses
+            # the path behind all(any(...)).
+            '#[cfg_attr(all(any(unix, windows)), path = "../../o.rs")]\nmod e;\n',
+            # Nested cfg_attr attribute carrying the path.
+            '#[cfg_attr(feature = "x", cfg_attr(feature = "y", path = "../../o.rs"))]\nmod e;\n',
         ):
             with self.subTest(lib_rs=lib_rs):
                 failures = self.failures(lib_rs=lib_rs)
@@ -596,6 +601,11 @@ camino = { workspace = true, optional = true }
             "pub struct S;\n"
             '#[cfg_attr(unix, allow(dead_code))]\n'
             "pub fn f() {}\n"
+            # "path" only inside the cfg predicate: not an attribute.
+            '#[cfg_attr(feature = "path = x", derive(Debug))]\n'
+            "pub struct T;\n"
+            '#[cfg_attr(path = "x", derive(Debug))]\n'
+            "pub struct U;\n"
         )
         self.assertEqual(self.failures(lib_rs=lib_rs), [])
 
@@ -604,6 +614,8 @@ camino = { workspace = true, optional = true }
             'include ! ("../../evil.rs");\n',
             'include!{ "../../evil.rs" }\n',
             'std::include!("../../evil.rs");\n',
+            'include!\n("../../evil.rs");\n',
+            '#[\n    path\n    = "../../evil.rs"\n]\nmod evil;\n',
         ):
             with self.subTest(lib_rs=lib_rs):
                 failures = self.failures(lib_rs=lib_rs)

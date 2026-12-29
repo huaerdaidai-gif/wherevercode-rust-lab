@@ -43,14 +43,124 @@ EXTERNAL_VERSIONS = {"uniffi": "0.28", "camino": "1"}
 DEPENDENCY_TABLES = {"dependencies", "dev-dependencies", "build-dependencies"}
 UNSAFE_RE = re.compile(r"\bunsafe\b")
 INCLUDE_RE = re.compile(r"\binclude\s*!\s*[({\[]")
-PATH_ATTR_RE = re.compile(r"#\s*\[\s*path\s*=")
-# #[cfg_attr(<cfg>, path = "...")] is the same source redirection as a
-# direct #[path = ...], just conditional. Match cfg_attr(...) up to a
-# `path =` inside it, allowing one level of nested parentheses (e.g.
-# derive(...)) and spanning lines; a cfg_attr without path is fine.
-CFG_ATTR_PATH_RE = re.compile(
-    r"cfg_attr\s*\((?:[^()]|\([^()]*\))*?\bpath\s*=", re.DOTALL
-)
+PATH_ATTR_RE = re.compile(r"#\s*!?\s*\[\s*(?:r#)?path\s*=")
+CFG_ATTR_RE = re.compile(r"#\s*!?\s*\[\s*(?:r#)?cfg_attr\s*\(")
+PATH_SEGMENT_RE = re.compile(r"^\s*(?:r#)?path\s*=")
+CFG_ATTR_SEGMENT_RE = re.compile(r"^\s*(?:r#)?cfg_attr\s*\(")
+COMMENT_RE = re.compile(r"//[^\n]*|/\*.*?\*/", re.DOTALL)
+
+
+def _scan_delimiters(text, start, stop_at_comma=False):
+    """Scan Rust-ish text from `start`, tracking nesting and literals.
+
+    Returns (index, char) for the first top-level comma when
+    `stop_at_comma` is set, the index just past the closing delimiter
+    matching the opener at `start` otherwise, or len(text) when the text
+    is unbalanced (fail closed: the caller still inspects the rest).
+    String, raw-string, char, and comment contents never affect nesting,
+    so a `path =` inside a cfg predicate string cannot confuse the parse.
+    """
+    pairs = {"(": ")", "[": "]", "{": "}"}
+    stack = []
+    i = start
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        two = text[i:i + 2]
+        if two == "//":
+            end = text.find("\n", i)
+            i = n if end == -1 else end + 1
+            continue
+        if two == "/*":
+            depth = 1
+            i += 2
+            while i < n and depth:
+                if text[i:i + 2] == "/*":
+                    depth += 1
+                    i += 2
+                elif text[i:i + 2] == "*/":
+                    depth -= 1
+                    i += 2
+                else:
+                    i += 1
+            continue
+        raw = re.match(r'(?:r|br)(#+)"', text[i:])
+        if raw:
+            closing = '"' + raw.group(1)
+            end = text.find(closing, i + raw.end())
+            i = n if end == -1 else end + len(closing)
+            continue
+        if ch == '"' or (ch == "b" and text[i + 1:i + 2] == '"'):
+            i += 2 if ch == "b" else 1
+            while i < n and text[i] != '"':
+                i += 2 if text[i] == "\\" else 1
+            i += 1
+            continue
+        if ch == "'":
+            char_literal = re.match(r"'(?:\\.|[^'\\])'", text[i:], re.DOTALL)
+            if char_literal:
+                i += char_literal.end()
+                continue
+        if ch in pairs:
+            stack.append(pairs[ch])
+        elif stack and ch == stack[-1]:
+            stack.pop()
+            if not stack and not stop_at_comma:
+                return i + 1
+        elif stop_at_comma and ch == "," and len(stack) == 1:
+            return i
+        i += 1
+    return n
+
+
+def _cfg_attr_has_path(text, open_paren):
+    """True when a cfg_attr(...) carries a `path =` attribute.
+
+    The first top-level argument is the cfg predicate and is skipped, so
+    `#[cfg_attr(feature = "path", derive(Debug))]` and a custom cfg named
+    `path` do not false-positive; every later argument is an attribute,
+    and a nested cfg_attr attribute is checked recursively. Multi-line
+    attributes and nested cfg predicates (`any(...)`, `all(...)`) are
+    handled by the delimiter scan.
+    """
+    end = _scan_delimiters(text, open_paren)
+    inner = text[open_paren + 1:max(open_paren + 1, end - 1)]
+    segments = []
+    pos = 0
+    while True:
+        comma = _scan_delimiters("(" + inner[pos:] + ")", 0, stop_at_comma=True)
+        if comma >= len(inner) - pos + 1:
+            segments.append(inner[pos:])
+            break
+        segments.append(inner[pos:pos + comma - 1])
+        pos += comma
+    for segment in segments[1:]:
+        cleaned = COMMENT_RE.sub(" ", segment)
+        if PATH_SEGMENT_RE.match(cleaned):
+            return True
+        nested = CFG_ATTR_SEGMENT_RE.match(cleaned)
+        if nested and _cfg_attr_has_path(cleaned, nested.end() - 1):
+            return True
+    return False
+
+
+def source_redirections(text):
+    """Yield (lineno, line) for include!/#[path]/cfg_attr-path hits.
+
+    Scans the whole file text, not line by line, so a redirection split
+    across lines cannot slip past.
+    """
+    lines = text.splitlines()
+    hits = []
+    for pattern in (INCLUDE_RE, PATH_ATTR_RE):
+        for match in pattern.finditer(text):
+            hits.append(match.start())
+    for match in CFG_ATTR_RE.finditer(text):
+        if _cfg_attr_has_path(text, match.end() - 1):
+            hits.append(match.start())
+    for offset in sorted(hits):
+        lineno = text.count("\n", 0, offset) + 1
+        yield lineno, lines[lineno - 1] if lineno <= len(lines) else ""
 
 
 def load_toml(path):
@@ -447,23 +557,17 @@ def audit(root):
                 except ValueError:
                     display = resolved
                 text = resolved.read_text(encoding="utf-8")
-                for match in CFG_ATTR_PATH_RE.finditer(text):
-                    lineno = text.count("\n", 0, match.start()) + 1
-                    fail(
-                        "cfg_attr path source redirection is not audited: "
-                        f"{display}:{lineno}"
-                    )
                 for lineno, line in enumerate(text.splitlines(), 1):
                     if UNSAFE_RE.search(line):
                         fail(
                             "unsafe keyword in source: "
                             f"{display}:{lineno}: {line.strip()}"
                         )
-                    if INCLUDE_RE.search(line) or PATH_ATTR_RE.search(line):
-                        fail(
-                            "include!/#[path] source redirection is not "
-                            f"audited: {display}:{lineno}: {line.strip()}"
-                        )
+                for lineno, line in source_redirections(text):
+                    fail(
+                        "include!/#[path]/cfg_attr-path source redirection "
+                        f"is not audited: {display}:{lineno}: {line.strip()}"
+                    )
 
     return failures, len(members), external_seen
 
