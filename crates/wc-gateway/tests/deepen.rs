@@ -35,9 +35,18 @@ fn reject_suffix_with_illegal_chars() {
 
 #[test]
 fn reject_suffix_dot_edges() {
-    for bad in ["foo.com.", "foo..com", ".", "..", "...", ".foo..com"] {
+    // Rule::new 先规范化（trim + 去前导点 + 小写）：
+    // 纯点串规范化为空 -> EmptyRuleSuffix；其余点边 -> InvalidRuleSuffix(规范化后后缀)
+    for (bad, expected) in [
+        ("foo.com.", ValidationError::InvalidRuleSuffix { suffix: "foo.com.".to_string() }),
+        ("foo..com", ValidationError::InvalidRuleSuffix { suffix: "foo..com".to_string() }),
+        (".", ValidationError::EmptyRuleSuffix),
+        ("..", ValidationError::EmptyRuleSuffix),
+        ("...", ValidationError::EmptyRuleSuffix),
+        (".foo..com", ValidationError::InvalidRuleSuffix { suffix: "foo..com".to_string() }),
+    ] {
         let r = Rule::new(bad, RuleAction::Direct, RuleSource::User);
-        assert!(validate_rule(&r).is_err(), "expected reject: {bad}");
+        assert_eq!(validate_rule(&r), Err(expected), "expected reject: {bad}");
     }
 }
 
@@ -67,15 +76,21 @@ fn reject_suffix_at_length_boundary() {
 #[test]
 fn rules_reject_builtin_source() {
     let r = Rule::new("a.com", RuleAction::Direct, RuleSource::Builtin);
-    assert!(validate_rule_source(&r).is_err());
-    assert!(validate_rules(std::slice::from_ref(&r)).is_err());
+    let expected = Err(ValidationError::InvalidRuleSuffix {
+        suffix: "builtin rule in user table: a.com".to_string(),
+    });
+    assert_eq!(validate_rule_source(&r), expected);
+    assert_eq!(validate_rules(std::slice::from_ref(&r)), expected);
 }
 
 #[test]
 fn rules_reject_each_illegal_entry_among_valid() {
     let good = Rule::new("a.com", RuleAction::Direct, RuleSource::User);
     let bad = Rule::new("bad!.com", RuleAction::Direct, RuleSource::User);
-    assert!(validate_rules(&[good.clone(), bad]).is_err());
+    assert_eq!(
+        validate_rules(&[good.clone(), bad]),
+        Err(ValidationError::InvalidRuleSuffix { suffix: "bad!.com".to_string() })
+    );
     // good 自身仍可通过
     assert!(validate_rules(&[good]).is_ok());
 }
@@ -97,7 +112,11 @@ fn rules_reject_duplicates_after_normalization() {
                 source: RuleSource::User,
             },
         ];
-        assert!(validate_rules(&rules).is_err(), "duplicate pair: {a} vs {b}");
+        assert_eq!(
+            validate_rules(&rules),
+            Err(ValidationError::InvalidRuleSuffix { suffix: b.to_string() }),
+            "duplicate pair: {a} vs {b}"
+        );
     }
 }
 
