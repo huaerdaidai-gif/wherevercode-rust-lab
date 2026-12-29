@@ -47,7 +47,7 @@ pub struct Rule {
 impl Rule {
     pub fn new(suffix: &str, action: RuleAction, source: RuleSource) -> Self {
         Rule {
-            suffix: suffix.trim_start_matches('.').to_lowercase(),
+            suffix: normalize_suffix(suffix),
             action,
             source,
         }
