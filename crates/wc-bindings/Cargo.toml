@@ -26,7 +26,7 @@ required-features = ["bindgen"]
 [dependencies]
 uniffi.workspace = true
 wc-task-core.workspace = true
-camino = { version = "1", optional = true }
+camino = { workspace = true, optional = true }
 
 [lints]
 workspace = true

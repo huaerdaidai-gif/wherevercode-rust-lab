@@ -66,16 +66,26 @@ does not start.
 | `wc-protocol` | Agent wire protocol: framed messages (magic + version + type + length + payload) with CRC32 integrity | none |
 | `wc-runtime` | Real-IO runtime: frame streams with corrupt-byte resync, persistent audit with backup-slot recovery, persistent channel dedup, `WCM1` mention golden layout | `wc-protocol`, `wc-audit`, `wc-channel`, `wc-storage` |
 | `wc-bench` | Std-only performance benchmarks for the hot paths above (protocol framing/CRC32, audit append/verify, task transition, memory storage, channel dedup, gateway decide); `cargo run --release -p wc-bench` | workspace crates only |
-| `wc-bindings` | UniFFI FFI boundary for the Android and iOS shells: task state, stable error codes and handle lifecycle | `uniffi` 0.28, `wc-task-core` |
+| `wc-bindings` | UniFFI FFI boundary for the Android and iOS shells: task state, stable error codes and handle lifecycle | `uniffi` 0.28, `wc-task-core`; `camino` 1 bindgen-only (optional) |
 
 Workspace conventions: shared `version` / `edition` / `license` /
 `rust-version` live in the root `Cargo.toml` `[workspace.package]`,
 shared dependencies in `[workspace.dependencies]`, and every crate
 inherits `[workspace.lints]` (`unsafe_code = "forbid"`).
+`scripts/audit-unsafe-deps.py` (run in CI on Ubuntu) fails the build if
+the unsafe lint or its inheritance drops, if hand-written `unsafe`
+appears under `crates/` (workspace members must resolve inside
+`crates/`; escaping members, symlinks, target paths, and
+`include!`/`#[path]` redirections fail closed), or if a direct external
+dependency outside
+the audited allowlist (`uniffi`, bindgen-only `camino`) is added; see
+`docs/unsafe-dependency-audit.md`.
 
 ## Build
 
 ```sh
+python3 scripts/audit-unsafe-deps.py
+python3 -m unittest discover -s scripts -p 'test_*.py'
 cargo fmt --all -- --check
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
