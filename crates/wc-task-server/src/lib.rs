@@ -2031,6 +2031,9 @@ impl TaskService {
         validate_id("task_id", task_id)?;
         let (kind, state) = {
             let task = self.tasks.get(task_id).ok_or_else(TaskError::not_found)?;
+            if task.is_deleted() {
+                return Err(TaskError::not_found());
+            }
             (task.kind, task.state)
         };
         if kind != Kind::Work {
@@ -2738,6 +2741,31 @@ mod tests {
         // Reopen from a non-terminal state is rejected.
         let err = s.reopen_task(&id, 400).unwrap_err();
         assert_eq!(err.code(), "task_state_queued");
+    }
+
+    #[test]
+    fn reopen_soft_deleted_task_returns_not_found() {
+        let mut s = svc();
+        let id = start(&mut s, "g", 100);
+        s.withdraw_task(&id, None, 200).unwrap();
+        s.ui_delete_task(&id, "owner1", true, 300).unwrap();
+        let before = s.get(&id).unwrap();
+        assert_eq!(before.state(), State::Cancelled);
+        assert!(before.is_deleted());
+        let epoch = before.epoch();
+        let deleted_at = before.deleted_at();
+
+        let err = s.reopen_task(&id, 400).unwrap_err();
+        assert_eq!(err.status(), 404);
+        assert_eq!(err.code(), "task_not_found");
+
+        let after = s.get(&id).unwrap();
+        assert_eq!(after.state(), State::Cancelled);
+        assert!(after.is_deleted());
+        assert_eq!(after.epoch(), epoch);
+        assert_eq!(after.deleted_at(), deleted_at);
+        assert_eq!(after.deleted_by(), Some("owner1"));
+        assert!(!s.event_kinds(&id).contains(&"reopened"));
     }
 
     #[test]
