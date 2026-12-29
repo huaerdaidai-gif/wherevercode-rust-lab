@@ -61,7 +61,7 @@ does not start.
 | `wc-channel` | Channel realtime signaling types: mention/wake/presence, dedup keys, sequence and membership validation, no IO | none |
 | `wc-audit` | Append-only audit log hash chain: pure types, verification and checkpoints, no IO | none |
 | `wc-hand` | Device-execution decision core: command validation, approval gate and emergency-stop latch, no device IO | `wc-audit` |
-| `wc-storage` | Local storage abstraction: `Store` trait with in-memory and atomic file implementations | none |
+| `wc-storage` | Local storage abstraction: `Store` trait with in-memory and atomic file implementations, plus versioned-envelope migration/rollback for legacy raw values | none |
 | `wc-gateway` | Outbound gateway rule engine: routing decisions, subscription node selection/failover and config validation, no network IO | none |
 | `wc-protocol` | Agent wire protocol: framed messages (magic + version + type + length + payload) with CRC32 integrity | none |
 | `wc-runtime` | Real-IO runtime: frame streams with corrupt-byte resync, persistent audit with backup-slot recovery, persistent channel dedup, `WCM1` mention golden layout | `wc-protocol`, `wc-audit`, `wc-channel`, `wc-storage` |
