@@ -96,17 +96,20 @@ fn timeout_boundaries_one_and_max_execute_with_exact_limit() {
         let mut c = cmd("t-ok");
         c.timeout_ms = ok;
         assert_eq!(validate(&c), Ok(()));
-        let mut engine = HandEngine::new();
-        let mut exec = Counting::default();
-        // MAX is far above real elapsed; 1ms with an instant mock
-        // may measure 0 or 1ms, both within the limit.
-        assert_eq!(
-            engine.submit(1000, &c, &mut exec),
-            Ok(Outcome::Executed("done".to_string()))
-        );
-        assert_eq!(exec.seen_timeout_ms, ok);
-        assert_eq!(exec.calls, 1);
     }
+    // Executing against a 1ms deadline would be a scheduling race;
+    // the exact-limit semantics are pinned deterministically in
+    // deadline_check_* below. MAX is far above real elapsed.
+    let mut c = cmd("t-ok");
+    c.timeout_ms = MAX_TIMEOUT_MS;
+    let mut engine = HandEngine::new();
+    let mut exec = Counting::default();
+    assert_eq!(
+        engine.submit(1000, &c, &mut exec),
+        Ok(Outcome::Executed("done".to_string()))
+    );
+    assert_eq!(exec.seen_timeout_ms, MAX_TIMEOUT_MS);
+    assert_eq!(exec.calls, 1);
 }
 
 #[test]
@@ -133,6 +136,31 @@ fn deadline_check_exact_limit_in_time_one_over_times_out() {
 }
 
 #[test]
+fn deadline_check_sub_millisecond_over_limit_times_out() {
+    let mut c = cmd("t-subms");
+    c.timeout_ms = 100;
+    assert_eq!(
+        ensure_within_timeout_duration(&c, Duration::from_millis(100)),
+        Ok(())
+    );
+    // 100.9ms truncates to 100 whole ms but is over the deadline.
+    assert_eq!(
+        ensure_within_timeout_duration(&c, Duration::from_micros(100_900)),
+        Err(HandError::Timeout {
+            timeout_ms: 100,
+            elapsed_ms: 101
+        })
+    );
+    assert_eq!(
+        ensure_within_timeout_duration(&c, Duration::from_nanos(100_000_001)),
+        Err(HandError::Timeout {
+            timeout_ms: 100,
+            elapsed_ms: 101
+        })
+    );
+}
+
+#[test]
 fn executor_timeout_error_is_failure_not_success_and_audited() {
     let mut engine = HandEngine::new();
     let mut exec = Fixed(
@@ -154,14 +182,147 @@ fn executor_timeout_error_is_failure_not_success_and_audited() {
     assert_eq!(audit_count(&engine, "hand_executed"), 0);
     assert!(!engine.audit_degraded());
     assert!(engine.verify_audit());
-    // A timeout may already have caused side effects: the id is
-    // deduped forever and a retry must not execute again.
+    // A timeout does not prove the side effect never happened:
+    // the same id is deduped fail-closed, never re-executed.
     let mut retry = Counting::default();
     assert_eq!(
         engine.submit(1001, &cmd("t-exec"), &mut retry),
         Ok(Outcome::Denied(DenyReason::DuplicateCommand))
     );
     assert_eq!(retry.calls, 0);
+}
+
+struct BadReport;
+impl Executor for BadReport {
+    fn execute(&mut self, _cmd: &Command) -> Result<String, HandError> {
+        Ok("bad\nreport".to_string())
+    }
+}
+
+fn restore_of(engine: &HandEngine) -> HandEngine {
+    let (anchor_len, anchor_head) = engine.audit_anchor();
+    HandEngine::restore(engine.audit().clone(), anchor_len, anchor_head, false)
+}
+
+#[test]
+fn restore_rebuilds_executed_ids_no_replay() {
+    // Success, then restore: same id denied, executor untouched.
+    let mut engine = HandEngine::new();
+    let mut exec = Counting::default();
+    assert_eq!(
+        engine.submit(1000, &cmd("r-ok"), &mut exec),
+        Ok(Outcome::Executed("done".to_string()))
+    );
+    let mut restored = restore_of(&engine);
+    assert!(restored.verify_audit());
+    let mut exec2 = Counting::default();
+    assert_eq!(
+        restored.submit(1001, &cmd("r-ok"), &mut exec2),
+        Ok(Outcome::Denied(DenyReason::DuplicateCommand))
+    );
+    assert_eq!(exec2.calls, 0);
+    // A fresh id still runs after restore.
+    assert_eq!(
+        restored.submit(1002, &cmd("r-fresh"), &mut exec2),
+        Ok(Outcome::Executed("done".to_string()))
+    );
+    assert_eq!(exec2.calls, 1);
+}
+
+#[test]
+fn restore_dedupes_timeout_and_unrecorded_execution() {
+    // Executor-reported timeout: uncertain side effect, deduped
+    // across restore.
+    let mut engine = HandEngine::new();
+    let mut exec = Fixed(
+        Err(HandError::Timeout {
+            timeout_ms: 5_000,
+            elapsed_ms: 5_001,
+        }),
+        0,
+    );
+    assert!(matches!(
+        engine.submit(1000, &cmd("r-timeout"), &mut exec),
+        Err(HandError::Timeout { .. })
+    ));
+    let mut restored = restore_of(&engine);
+    let mut exec2 = Counting::default();
+    assert_eq!(
+        restored.submit(1001, &cmd("r-timeout"), &mut exec2),
+        Ok(Outcome::Denied(DenyReason::DuplicateCommand))
+    );
+    assert_eq!(exec2.calls, 0);
+
+    // Executed but the outcome audit record failed (dangling
+    // hand_allowed): deduped across restore.
+    let mut engine = HandEngine::new();
+    let mut bad = BadReport;
+    assert!(matches!(
+        engine.submit(1000, &cmd("r-unrecorded"), &mut bad),
+        Err(HandError::AuditFailed(_))
+    ));
+    let mut restored = restore_of(&engine);
+    let mut exec3 = Counting::default();
+    assert_eq!(
+        restored.submit(1001, &cmd("r-unrecorded"), &mut exec3),
+        Ok(Outcome::Denied(DenyReason::DuplicateCommand))
+    );
+    assert_eq!(exec3.calls, 0);
+
+    // Plain executor failure stays retryable across restore.
+    let mut engine = HandEngine::new();
+    let mut fail = Fixed(Err(HandError::ExecutorFailed("offline".to_string())), 0);
+    assert!(engine.submit(1000, &cmd("r-failed"), &mut fail).is_err());
+    let mut restored = restore_of(&engine);
+    let mut exec4 = Counting::default();
+    assert_eq!(
+        restored.submit(1001, &cmd("r-failed"), &mut exec4),
+        Ok(Outcome::Executed("done".to_string()))
+    );
+    assert_eq!(exec4.calls, 1);
+}
+
+#[test]
+fn restore_untrusted_audit_fails_closed() {
+    let mut engine = HandEngine::new();
+    let mut exec = Counting::default();
+    assert_eq!(
+        engine.submit(1000, &cmd("r-trust"), &mut exec),
+        Ok(Outcome::Executed("done".to_string()))
+    );
+    let (anchor_len, anchor_head) = engine.audit_anchor();
+    let entries = engine.audit().entries().to_vec();
+    // Tail-truncated log against the real anchor: untrusted.
+    let mut truncated = HandEngine::restore(
+        wc_audit::AuditLog::from_entries(entries[..entries.len() - 1].to_vec()),
+        anchor_len,
+        anchor_head,
+        false,
+    );
+    assert!(!truncated.verify_audit());
+    assert!(truncated.audit_degraded());
+    let mut exec2 = Counting::default();
+    assert!(matches!(
+        truncated.submit(1001, &cmd("r-new"), &mut exec2),
+        Err(HandError::AuditFailed(_))
+    ));
+    assert_eq!(exec2.calls, 0);
+    assert!(matches!(
+        truncated.reset_stop(1002, "feng"),
+        Err(HandError::AuditFailed(_))
+    ));
+}
+
+#[test]
+fn command_id_with_audit_separator_rejected() {
+    for bad in ["a: b", "a\nb", "a\tb"] {
+        let c = cmd(bad);
+        assert_eq!(validate(&c), Err(HandError::InvalidField("id")));
+        assert_eq!(
+            decide(&c, false),
+            Decision::Denied(DenyReason::InvalidCommand)
+        );
+    }
 }
 
 // ---------- cancel / emergency stop ----------
@@ -552,30 +713,4 @@ fn concurrent_stop_reset_storm_ends_consistent() {
     engine.reset_stop(2001, "feng").expect("final reset");
     assert!(!engine.is_stopped());
     assert!(engine.verify_audit());
-}
-
-#[test]
-fn sub_millisecond_overrun_is_a_timeout() {
-    let mut c = cmd("t-sub-ms");
-    c.timeout_ms = 100;
-    assert_eq!(
-        ensure_within_timeout_duration(&c, Duration::from_millis(100)),
-        Ok(())
-    );
-    // 100.5ms floors to 100ms with as_millis but is past the
-    // deadline: must time out, reporting the ceiling 101ms.
-    assert_eq!(
-        ensure_within_timeout_duration(&c, Duration::from_micros(100_500)),
-        Err(HandError::Timeout {
-            timeout_ms: 100,
-            elapsed_ms: 101
-        })
-    );
-    assert_eq!(
-        ensure_within_timeout_duration(&c, Duration::from_millis(100) + Duration::from_nanos(1)),
-        Err(HandError::Timeout {
-            timeout_ms: 100,
-            elapsed_ms: 101
-        })
-    );
 }
