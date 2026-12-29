@@ -17,6 +17,10 @@ pub const HEADER_LEN: usize = 8;
 pub const CRC_LEN: usize = 4;
 /// Reject payloads larger than 16 MiB before allocating.
 pub const MAX_PAYLOAD: usize = 16 * 1024 * 1024;
+/// Smallest legal frame: header + empty payload + CRC.
+pub const MIN_FRAME_LEN: usize = HEADER_LEN + CRC_LEN;
+/// Largest legal frame: header + `MAX_PAYLOAD` + CRC.
+pub const MAX_FRAME_LEN: usize = HEADER_LEN + MAX_PAYLOAD + CRC_LEN;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -30,6 +34,23 @@ pub enum MessageType {
 }
 
 impl MessageType {
+    /// Wire byte for this type (inverse of `from_byte`).
+    pub fn to_byte(self) -> u8 {
+        self as u8
+    }
+
+    /// Every known message type, in wire-byte order.
+    pub fn all() -> [MessageType; 6] {
+        [
+            Self::Hello,
+            Self::Task,
+            Self::Progress,
+            Self::Result,
+            Self::Heartbeat,
+            Self::Error,
+        ]
+    }
+
     pub fn from_byte(b: u8) -> Result<Self, Error> {
         Ok(match b {
             1 => Self::Hello,
@@ -61,6 +82,26 @@ pub enum Error {
     UnknownMessageType(u8),
     PayloadTooLarge(usize),
     CrcMismatch { expected: u32, actual: u32 },
+}
+
+impl Error {
+    /// Stable numeric code for logs/metrics: 1..=6 in declaration order.
+    pub fn code(&self) -> u8 {
+        match self {
+            Self::Incomplete { .. } => 1,
+            Self::BadMagic(_) => 2,
+            Self::UnsupportedVersion(_) => 3,
+            Self::UnknownMessageType(_) => 4,
+            Self::PayloadTooLarge(_) => 5,
+            Self::CrcMismatch { .. } => 6,
+        }
+    }
+
+    /// True when more bytes could complete the frame (streaming read),
+    /// false for corruption that no amount of extra data can fix.
+    pub fn is_incomplete(&self) -> bool {
+        matches!(self, Self::Incomplete { .. })
+    }
 }
 
 impl std::fmt::Display for Error {
@@ -96,6 +137,15 @@ impl Frame {
 
     pub fn payload(&self) -> &[u8] {
         &self.payload
+    }
+
+    pub fn payload_len(&self) -> usize {
+        self.payload.len()
+    }
+
+    /// Total encoded size: header + payload + CRC.
+    pub fn encoded_len(&self) -> usize {
+        HEADER_LEN + self.payload.len() + CRC_LEN
     }
 
     pub fn encode(&self) -> Vec<u8> {
@@ -149,6 +199,23 @@ impl Frame {
             Self { message_type, payload: buf[HEADER_LEN..HEADER_LEN + len].to_vec() },
             total,
         ))
+    }
+}
+
+impl Frame {
+    /// Decode a buffer that must contain exactly one frame and nothing
+    /// else. Trailing bytes are rejected as `BadMagic` on the surplus
+    /// (reported via `Incomplete` with needed < have is avoided: callers
+    /// wanting stream behaviour use `decode`).
+    ///
+    /// Validation order is fixed: length, magic, version, type,
+    /// payload limit, completeness, CRC, then exactness.
+    pub fn decode_exact(buf: &[u8]) -> Result<Self, Error> {
+        let (frame, consumed) = Self::decode(buf)?;
+        if consumed != buf.len() {
+            return Err(Error::BadMagic([buf[consumed], buf.get(consumed + 1).copied().unwrap_or(0)]));
+        }
+        Ok(frame)
     }
 }
 
