@@ -8,14 +8,14 @@ description = "Workspace-level cross-crate integration tests (tests only, no pro
 publish = false
 
 [dev-dependencies]
-wc-audit = { path = "../wc-audit" }
-wc-bindings = { path = "../wc-bindings" }
-wc-channel = { path = "../wc-channel" }
-wc-hand = { path = "../wc-hand" }
-wc-protocol = { path = "../wc-protocol" }
-wc-storage = { path = "../wc-storage" }
-wc-task-core = { path = "../wc-task-core" }
-wc-task-server = { path = "../wc-task-server" }
+wc-audit.workspace = true
+wc-bindings.workspace = true
+wc-channel.workspace = true
+wc-hand.workspace = true
+wc-protocol.workspace = true
+wc-storage.workspace = true
+wc-task-core.workspace = true
+wc-task-server.workspace = true
 
 [lints]
 workspace = true

@@ -64,16 +64,22 @@ does not start.
 | `wc-storage` | Local storage abstraction: `Store` trait with in-memory and atomic file implementations | none |
 | `wc-gateway` | Outbound gateway rule engine: routing decisions, subscription node selection/failover and config validation, no network IO | none |
 | `wc-protocol` | Agent wire protocol: framed messages (magic + version + type + length + payload) with CRC32 integrity | none |
-| `wc-bindings` | UniFFI FFI boundary for the Android and iOS shells: task state, stable error codes and handle lifecycle | `uniffi` 0.28, `wc-task-core` |
+| `wc-bindings` | UniFFI FFI boundary for the Android and iOS shells: task state, stable error codes and handle lifecycle | `uniffi` 0.28, `wc-task-core`; `camino` 1 bindgen-only (optional) |
 
 Workspace conventions: shared `version` / `edition` / `license` /
 `rust-version` live in the root `Cargo.toml` `[workspace.package]`,
 shared dependencies in `[workspace.dependencies]`, and every crate
 inherits `[workspace.lints]` (`unsafe_code = "forbid"`).
+`scripts/audit-unsafe-deps.py` (run in CI on Ubuntu) fails the build if
+the unsafe lint or its inheritance drops, if hand-written `unsafe`
+appears under `crates/`, or if a direct external dependency outside the
+audited allowlist (`uniffi`, bindgen-only `camino`) is added; see
+`docs/unsafe-dependency-audit.md`.
 
 ## Build
 
 ```sh
+python3 scripts/audit-unsafe-deps.py
 cargo fmt --all -- --check
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
