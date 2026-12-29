@@ -41,7 +41,7 @@ The product repo stays untouched until a module proves itself here.
 |---|---|---|---|
 | 0 | Sandbox repo, license, CI | — | ✅ |
 | 1 | `wc-task-core` task state machine | contract fixtures, illegal transitions rejected | ✅ PR #1 |
-| 2 | UniFFI bindings Android/iOS + async/lifecycle probe | both ends same results, package size measured | FFI surface + shell prep merged (`wc-bindings` staticlib/bindgen); real-device NOT_RUN |
+| 2 | UniFFI bindings Android/iOS + async/lifecycle probe | both ends same results, package size measured | FFI surface + shell prep merged (`wc-bindings` staticlib/bindgen); binding generation + Android/iOS/macOS/Windows/Linux cross-compile artifacts in `cross-compile.yml`; shell link + real-device NOT_RUN |
 | 3 | Graduate core into main repo `core-rust/`, dual-run | differential tests vs old implementation | not started; crates stay in this lab until proven |
 | 4 | Rust Hand execution core | real device, screen-off, recovery, emergency stop | `wc-hand` decision core merged; real-device NOT_RUN |
 | 5 | Rust Server, module by module | API/DB compatibility, lossless migration + rollback | `wc-task-server` / `wc-channel` / `wc-audit` / `wc-storage` / `wc-gateway` / `wc-protocol` merged as pure layers, `wc-runtime` adds the real-IO layer above them; no deployment, real-device NOT_RUN |
@@ -94,9 +94,14 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 cargo bench -p wc-protocol -p wc-channel -p wc-task-core -p wc-storage --benches
 ```
 
-CI runs all of these on Linux, macOS and Windows. The seeded
-fuzz/property suites and the deterministic perf benches are
+CI runs all of these on Linux, macOS and Windows (`rust.yml`). The
+seeded fuzz/property suites and the deterministic perf benches are
 described in [docs/fuzz-property-perf.md](docs/fuzz-property-perf.md).
+`cross-compile.yml` additionally regenerates the UniFFI Kotlin/Swift
+bindings (with the structural surface check) and cross-compiles
+`wc-bindings` for Android, iOS, macOS, Windows and Linux targets,
+uploading the artifacts; no shell links them yet and on-device
+verification is NOT_RUN.
 
 ## Rules
 
