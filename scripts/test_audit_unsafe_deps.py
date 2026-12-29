@@ -208,6 +208,48 @@ camino = { version = "1", registry = "my-registry" }
 """
         self.assertTrue(any("registry" in f for f in self.failures(wc_a=wc_a)))
 
+    def test_uniffi_dev_dependency_fails(self):
+        bindings = BINDINGS_MANIFEST + """
+[dev-dependencies]
+uniffi.workspace = true
+"""
+        self.assertTrue(any("uniffi" in f for f in self.failures(bindings=bindings)))
+
+    def test_uniffi_build_dependency_fails(self):
+        bindings = BINDINGS_MANIFEST + """
+[build-dependencies]
+uniffi.workspace = true
+"""
+        self.assertTrue(any("uniffi" in f for f in self.failures(bindings=bindings)))
+
+    def test_uniffi_target_specific_dependency_fails(self):
+        bindings = BINDINGS_MANIFEST + """
+[target.'cfg(unix)'.dependencies]
+uniffi.workspace = true
+"""
+        self.assertTrue(any("uniffi" in f for f in self.failures(bindings=bindings)))
+
+    def test_camino_dev_dependency_fails(self):
+        bindings = BINDINGS_MANIFEST + """
+[dev-dependencies]
+camino = { workspace = true, optional = true }
+"""
+        self.assertTrue(any("camino" in f for f in self.failures(bindings=bindings)))
+
+    def test_camino_build_dependency_fails(self):
+        bindings = BINDINGS_MANIFEST + """
+[build-dependencies]
+camino = { workspace = true, optional = true }
+"""
+        self.assertTrue(any("camino" in f for f in self.failures(bindings=bindings)))
+
+    def test_camino_target_specific_dependency_fails(self):
+        bindings = BINDINGS_MANIFEST + """
+[target.'cfg(unix)'.dependencies]
+camino = { workspace = true, optional = true }
+"""
+        self.assertTrue(any("camino" in f for f in self.failures(bindings=bindings)))
+
 
 if __name__ == "__main__":
     unittest.main()

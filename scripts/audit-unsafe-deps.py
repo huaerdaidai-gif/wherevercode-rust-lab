@@ -152,6 +152,18 @@ def audit(root):
         if name not in EXTERNAL_ALLOWLIST:
             fail(f"{where}: external dependency '{name}' is not in the audited allowlist")
             return
+        # Dependency category is part of the audited boundary: in
+        # wc-bindings, uniffi is runtime-only and camino is bindgen-only,
+        # so both may appear solely in the plain [dependencies] table --
+        # never dev/build/target-specific tables. The workspace table is
+        # only the central declaration.
+        if owner == "wc-bindings" and location != "dependencies":
+            fail(
+                f"{where}: '{name}' may only be declared in wc-bindings "
+                "[dependencies], not dev/build/target-specific tables"
+            )
+        if owner == "workspace" and location != "workspace.dependencies":
+            fail(f"{where}: '{name}' may only be declared in [workspace.dependencies]")
         if name == "uniffi" and owner not in ("workspace", "wc-bindings"):
             fail(f"{where}: 'uniffi' may only be declared by the workspace and wc-bindings")
         if name == "camino":

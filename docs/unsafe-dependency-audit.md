@@ -29,10 +29,13 @@ cases run in CI via `scripts/test_audit_unsafe_deps.py`.
   hand-written `extern "C"` or raw-pointer code in this workspace.
 - **Direct external dependencies: two.**
   - `uniffi` 0.28 — runtime dependency of `wc-bindings` only, declared
-    once in `[workspace.dependencies]`.
+    once in `[workspace.dependencies]` and referenced solely from the
+    plain `[dependencies]` table of `wc-bindings` (never dev, build, or
+    target-specific tables; the audit gate enforces the category).
   - `camino` 1 — optional, enabled only by the `bindgen` feature of
-    `wc-bindings` for the `uniffi-bindgen` host binary. Default shell
-    builds do not compile it into the shipped library.
+    `wc-bindings` for the `uniffi-bindgen` host binary, likewise only in
+    the plain `[dependencies]` table. Default shell builds do not
+    compile it into the shipped library.
   - Every other direct dependency is a workspace-internal `wc-*` crate.
     All internal crates are now declared once in
     `[workspace.dependencies]` and referenced with `workspace = true`
