@@ -10,3 +10,7 @@ description = "Local storage abstraction: Store trait with in-memory and atomic 
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "perf"
+harness = false

@@ -123,18 +123,17 @@ fn rules_reject_duplicates_after_normalization() {
         ("a.com", ".a.com"),
     ];
     for (a, b) in variants {
+        // Fields are private: Rule::new is the only construction path
+        // and normalizes every variant to the same suffix, which the
+        // duplicate check then rejects.
         let rules = vec![
             Rule::new(a, RuleAction::Direct, RuleSource::User),
-            Rule {
-                suffix: b.to_string(),
-                action: RuleAction::Direct,
-                source: RuleSource::User,
-            },
+            Rule::new(b, RuleAction::Direct, RuleSource::User),
         ];
         assert_eq!(
             validate_rules(&rules),
             Err(ValidationError::InvalidRuleSuffix {
-                suffix: b.to_string()
+                suffix: "a.com".to_string()
             }),
             "duplicate pair: {a} vs {b}"
         );
@@ -156,8 +155,8 @@ fn match_boundary_no_substring_false_positive() {
     )];
     for host in ["badexample.com", "example.com.evil.org", "xexample.com"] {
         let d = decide(host, &cfg(), &users);
-        assert_eq!(d.matched_rule, None, "false match on {host}");
-        assert_eq!(d.action, RuleAction::Direct);
+        assert_eq!(d.matched_rule(), None, "false match on {host}");
+        assert_eq!(d.action(), RuleAction::Direct);
     }
 }
 
@@ -169,20 +168,20 @@ fn match_boundary_case_and_dot_insensitive() {
         RuleSource::User,
     )];
     assert_eq!(
-        decide("WWW.EXAMPLE.COM", &cfg(), &users).action,
+        decide("WWW.EXAMPLE.COM", &cfg(), &users).action(),
         RuleAction::Reject
     );
-    let users2 = vec![Rule {
-        suffix: ".example.com".to_string(),
-        action: RuleAction::Reject,
-        source: RuleSource::User,
-    }];
+    let users2 = vec![Rule::new(
+        ".example.com",
+        RuleAction::Reject,
+        RuleSource::User,
+    )];
     assert_eq!(
-        decide("example.com", &cfg(), &users2).action,
+        decide("example.com", &cfg(), &users2).action(),
         RuleAction::Reject
     );
     assert_eq!(
-        decide("EXAMPLE.com", &cfg(), &users2).action,
+        decide("EXAMPLE.com", &cfg(), &users2).action(),
         RuleAction::Reject
     );
 }
@@ -191,9 +190,9 @@ fn match_boundary_case_and_dot_insensitive() {
 fn match_empty_host_and_empty_rule_never_panic() {
     let users = vec![Rule::new("", RuleAction::Reject, RuleSource::User)];
     let d = decide("", &cfg(), &users);
-    assert_eq!(d.action, RuleAction::Direct);
+    assert_eq!(d.action(), RuleAction::Direct);
     assert_eq!(
-        decide("anything.example", &cfg(), &[]).action,
+        decide("anything.example", &cfg(), &[]).action(),
         RuleAction::Direct
     );
 }
@@ -202,12 +201,13 @@ fn match_empty_host_and_empty_rule_never_panic() {
 fn roundtrip_rule_new_normalization_is_idempotent() {
     for input in ["a.com", ".a.com", "  A.COM  ", ".A.com"] {
         let r1 = Rule::new(input, RuleAction::Direct, RuleSource::User);
-        let r2 = Rule::new(&r1.suffix, RuleAction::Direct, RuleSource::User);
+        let r2 = Rule::new(r1.suffix(), RuleAction::Direct, RuleSource::User);
         assert_eq!(
-            r1.suffix, r2.suffix,
+            r1.suffix(),
+            r2.suffix(),
             "normalization not idempotent for {input}"
         );
-        assert_eq!(r1.suffix, "a.com");
+        assert_eq!(r1.suffix(), "a.com");
     }
 }
 
@@ -219,7 +219,9 @@ fn user_rule_table_roundtrip_preserves_normalized_rules() {
     }
     let rules = t.rules();
     assert_eq!(rules.len(), 2);
-    assert!(rules.iter().all(|r| r.suffix == r.suffix.to_lowercase()));
+    assert!(rules
+        .iter()
+        .all(|r| r.suffix() == r.suffix().to_lowercase()));
     // 再经 validate_rules 往返仍合法且不重复
     assert!(validate_rules(&rules).is_ok());
 }
@@ -319,13 +321,13 @@ fn failover_all_nodes_over_latency_returns_none() {
 #[test]
 fn node_name_whitespace_trimmed_on_new() {
     let n = SubNode::new("  jp-01  ", None);
-    assert_eq!(n.name, "jp-01");
+    assert_eq!(n.name(), "jp-01");
     let g = SubscriptionGroup::new(
         " g ",
         vec![SubNode::new("  x ", None)],
         SelectorStrategy::Ordered,
         100,
     );
-    assert_eq!(g.name, "g");
-    assert_eq!(g.nodes[0].name, "x");
+    assert_eq!(g.name(), "g");
+    assert_eq!(g.nodes()[0].name(), "x");
 }

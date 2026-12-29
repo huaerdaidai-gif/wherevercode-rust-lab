@@ -6,6 +6,7 @@ use crate::constants::{MAX_COORD, MAX_TEXT_BYTES, MAX_TIMEOUT_MS};
 
 /// Why a command failed validation.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum HandError {
     EmptyField(&'static str),
     CoordOutOfRange,

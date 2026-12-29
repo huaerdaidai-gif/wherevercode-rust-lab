@@ -33,6 +33,7 @@ use wc_task_core::{transition, Kind, State};
 /// One benchmark: a stable name, its default iteration count, and the
 /// workload. The workload runs exactly `iters` operations and returns a
 /// checksum of everything it produced.
+#[derive(Debug)]
 pub struct Bench {
     /// Stable benchmark name (used in reports; do not rename casually).
     pub name: &'static str,
@@ -259,7 +260,7 @@ fn bench_gateway_decide(iters: u64) -> u64 {
     for i in 0..iters {
         let host = hosts[(i % hosts.len() as u64) as usize];
         let decision = decide(black_box(host), black_box(&config), black_box(&rules));
-        acc = acc.wrapping_add(decision.matched_rule.map_or(0, |r| r.len() as u64));
+        acc = acc.wrapping_add(decision.matched_rule().map_or(0, |r| r.len() as u64));
     }
     acc
 }

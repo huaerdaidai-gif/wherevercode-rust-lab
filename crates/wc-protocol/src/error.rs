@@ -1,4 +1,10 @@
+/// Why frame encoding/decoding failed.
+///
+/// `#[non_exhaustive]`: new failure modes may be added without a
+/// breaking change, so downstream matches must carry a wildcard arm.
+/// The stable numeric [`Error::code`] values are append-only.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Error {
     /// Fewer bytes than a complete frame needs; caller should read more.
     Incomplete {
@@ -13,10 +19,17 @@ pub enum Error {
         expected: u32,
         actual: u32,
     },
+    /// `decode_exact` found a complete frame followed by surplus bytes.
+    /// Distinct from `BadMagic`: the frame itself was well-formed, the
+    /// buffer simply held more than one frame's worth of data (or junk
+    /// after it). `extra` is the surplus byte count.
+    TrailingBytes {
+        extra: usize,
+    },
 }
 
 impl Error {
-    /// Stable numeric code for logs/metrics: 1..=6 in declaration order.
+    /// Stable numeric code for logs/metrics: 1..=7 in declaration order.
     pub fn code(&self) -> u8 {
         match self {
             Self::Incomplete { .. } => 1,
@@ -25,6 +38,7 @@ impl Error {
             Self::UnknownMessageType(_) => 4,
             Self::PayloadTooLarge(_) => 5,
             Self::CrcMismatch { .. } => 6,
+            Self::TrailingBytes { .. } => 7,
         }
     }
 
@@ -50,6 +64,9 @@ impl std::fmt::Display for Error {
                     f,
                     "crc mismatch: expected {expected:#010x}, got {actual:#010x}"
                 )
+            }
+            Self::TrailingBytes { extra } => {
+                write!(f, "trailing bytes after frame: {extra} extra")
             }
         }
     }

@@ -23,3 +23,7 @@ jobs:
       - run: cargo doc --workspace --no-deps
         env:
           RUSTDOCFLAGS: "-D warnings"
+      # Deterministic perf benches (std-only harness, fixed
+      # workloads; timing reported, never asserted). The seeded
+      # fuzz/property suites run inside `cargo test` above.
+      - run: cargo bench -p wc-protocol -p wc-channel -p wc-task-core -p wc-storage --benches

@@ -3,7 +3,11 @@ use std::fmt;
 use crate::{MAX_ID_LEN, MAX_MENTION_TARGETS};
 
 /// Validation failures for signaling types.
+///
+/// `#[non_exhaustive]`: new validation failures may be added without a
+/// breaking change, so downstream matches must carry a wildcard arm.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SignalError {
     /// An identifier field was empty.
     EmptyId(&'static str),

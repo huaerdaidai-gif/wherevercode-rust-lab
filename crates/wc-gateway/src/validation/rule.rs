@@ -31,7 +31,7 @@ pub fn validate_rule(rule: &Rule) -> Result<(), ValidationError> {
         });
     }
     // 动作本身枚举封闭，这里仅确认来源为 User 时动作可任意；Builtin 不应走用户表
-    let _ = (rule.action.clone(), rule.source);
+    let _ = (rule.action, rule.source);
     Ok(())
 }
 
