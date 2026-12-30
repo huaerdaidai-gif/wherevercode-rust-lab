@@ -40,6 +40,12 @@
 //! - [`encode_mention`] / [`decode_mention`]: the frozen `WCM1`
 //!   byte layout for a [`wc_channel::MentionSignal`], pinned by golden vectors
 //!   in `tests/golden.rs` for storage/wire migration.
+//! - [`encode_mention_frame`] / [`decode_mention_frame`]: channel
+//!   signaling over the wire — a mention plus its per-channel
+//!   sequence position in one `Signal` protocol frame, so a
+//!   receiver can order it with a
+//!   [`wc_channel::SequenceTracker`] and dedup it through
+//!   [`ChannelInbox`] (replay and re-delivery both fail closed).
 //!
 //! No clock is read and no network address is chosen here: callers
 //! supply timestamps and already-connected streams.
@@ -48,6 +54,7 @@ mod audit_store;
 mod error;
 mod inbox;
 mod mention_codec;
+mod signal_frame;
 mod stream;
 mod task_store;
 
@@ -55,5 +62,8 @@ pub use audit_store::PersistentAudit;
 pub use error::RuntimeError;
 pub use inbox::ChannelInbox;
 pub use mention_codec::{decode_mention, encode_mention, MENTION_MAGIC};
+pub use signal_frame::{
+    decode_mention_frame, decode_mention_frame_bytes, encode_mention_frame, MentionFrame,
+};
 pub use stream::{FrameReader, FrameWriter};
 pub use task_store::PersistentTaskService;

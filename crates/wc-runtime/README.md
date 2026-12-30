@@ -8,8 +8,12 @@ generation-arbitrated slots, legacy `WCD1` migrated on open,
 diverged writers fail closed) that survives restart, a
 persistent `wc-task-server` dispatch ledger (`WCT1` snapshots in
 two generation-arbitrated slots, diverged writers fail closed),
-and the frozen `WCM1` mention byte layout pinned by golden
-vectors.
+the frozen `WCM1` mention byte layout pinned by golden
+vectors, and channel signaling over the wire: a mention plus
+its per-channel sequence position in one `Signal` protocol
+frame (`encode_mention_frame` / `decode_mention_frame`), so a
+receiver orders it with `SequenceTracker` and dedups it
+through `ChannelInbox` — replay and re-delivery fail closed.
 
 No clock, no chosen network address, no new dependency. Callers
 supply timestamps and already-connected streams. Real-device

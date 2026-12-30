@@ -9,6 +9,10 @@ pub enum MessageType {
     Result = 4,
     Heartbeat = 5,
     Error = 6,
+    /// Channel signaling (mention/wake). Append-only: existing
+    /// values never move, so old peers reject this type explicitly
+    /// as unknown instead of misreading it as another message.
+    Signal = 7,
 }
 
 impl MessageType {
@@ -18,7 +22,7 @@ impl MessageType {
     }
 
     /// Every known message type, in wire-byte order.
-    pub fn all() -> [MessageType; 6] {
+    pub fn all() -> [MessageType; 7] {
         [
             Self::Hello,
             Self::Task,
@@ -26,6 +30,7 @@ impl MessageType {
             Self::Result,
             Self::Heartbeat,
             Self::Error,
+            Self::Signal,
         ]
     }
 
@@ -37,6 +42,7 @@ impl MessageType {
             4 => Self::Result,
             5 => Self::Heartbeat,
             6 => Self::Error,
+            7 => Self::Signal,
             other => return Err(Error::UnknownMessageType(other)),
         })
     }

@@ -73,7 +73,12 @@ rename 原子替换）；键与命名空间校验并 hex 编码防路径穿越�
 帧格式（大端）：magic `"WC"` 2B + version 1B（现 1）+ message type 1B +
 payload length u32 + payload + CRC32(IEEE) 4B（覆盖帧头+payload）。
 编解码区分 Incomplete（可续读）与 Corrupt（拒绝）；有最大帧长上限。
-payload 语义（消息类型表之外的业务编码）尚未定义，是接口剩余项。
+消息类型只追加（Hello=1 … Error=6、Signal=7，旧端对新类型
+明确报未知、不误读）。`Signal` 载荷语义已定版：u64 LE 频道
+序号（非零）+ `WCM1` mention 记录，编解码在 `wc-runtime`
+（`encode_mention_frame` / `decode_mention_frame`，序号频道
+恒等于 mention 频道，错类型/损坏载荷为结构化错误）；其余
+消息类型的业务载荷编码仍是接口剩余项。
 
 ### wc-bindings（FFI 面）
 UniFFI 导出：`CoreHandle` 对象（`new` / `handle_id` / `state` /

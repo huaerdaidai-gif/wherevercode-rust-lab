@@ -22,8 +22,9 @@ deterministic per seed:
 - Targets: every byte parser — `wc-protocol` frame decode, the
   `wc-audit` `WCA1` log, the `wc-storage` `WCS1` envelope, the
   `wc-runtime` `WCM1` mention layout, the `wc-runtime`
-  frame-stream resync reader, and the `wc-task-server` `WCT1`
-  whole-ledger snapshot. Each target checks its round-trip
+  frame-stream resync reader, the `wc-task-server` `WCT1`
+  whole-ledger snapshot, and the `wc-runtime` signal frame
+  (protocol frame + sequence prefix + `WCM1` record). Each target checks its round-trip
   / accounting invariants on every mutant, not just "no panic".
 - Mutations: bit flips, byte set/arithmetic, truncation,
   extension, slice delete/duplicate, donor splice from another

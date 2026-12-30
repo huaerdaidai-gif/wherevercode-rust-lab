@@ -173,7 +173,7 @@ fn unknown_message_types_rejected_exhaustively() {
     for b in 0u8..=255 {
         let ok = MessageType::from_byte(b);
         match b {
-            1..=6 => assert!(ok.is_ok(), "type {b} should be valid"),
+            1..=7 => assert!(ok.is_ok(), "type {b} should be valid"),
             _ => assert_eq!(ok, Err(Error::UnknownMessageType(b)), "type {b}"),
         }
     }
