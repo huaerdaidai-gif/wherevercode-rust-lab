@@ -133,8 +133,7 @@ fn marked_conflict_and_unmarked_fail_closed_survive_reopen() {
         store
             .put("audit", "plain", b"raw".to_vec())
             .expect("write plain raw");
-        put_versioned(&store, "audit", "already", b"new-format")
-            .expect("write enveloped value");
+        put_versioned(&store, "audit", "already", b"new-format").expect("write enveloped value");
 
         // Unmarked, the conflict fails closed before any write.
         assert!(migrate_namespace(&store, "audit").is_err());

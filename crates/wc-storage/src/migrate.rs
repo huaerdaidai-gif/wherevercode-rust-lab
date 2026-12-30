@@ -866,11 +866,7 @@ mod tests {
     }
 
     impl Store for FaultStore {
-        fn get(
-            &self,
-            namespace: &str,
-            key: &str,
-        ) -> Result<Option<Vec<u8>>, StorageError> {
+        fn get(&self, namespace: &str, key: &str) -> Result<Option<Vec<u8>>, StorageError> {
             let value = self.inner.get(namespace, key)?;
             if self.puts.get() > 0 && self.corrupt_read_key.get() == Some(key) {
                 return Ok(value.map(|mut bytes| {
@@ -881,12 +877,7 @@ mod tests {
             Ok(value)
         }
 
-        fn put(
-            &self,
-            namespace: &str,
-            key: &str,
-            value: Vec<u8>,
-        ) -> Result<(), StorageError> {
+        fn put(&self, namespace: &str, key: &str, value: Vec<u8>) -> Result<(), StorageError> {
             let attempt = self.puts.get() + 1;
             self.puts.set(attempt);
             if self.fail_put_at.get() == Some(attempt) {
@@ -942,7 +933,10 @@ mod tests {
         assert_eq!(report.migrated, 2);
         assert_eq!(report.already_enveloped, 1);
         for (key, value) in &originals {
-            assert_eq!(get_versioned(&store, "ns", key).unwrap(), Some(value.clone()));
+            assert_eq!(
+                get_versioned(&store, "ns", key).unwrap(),
+                Some(value.clone())
+            );
         }
         let report = rollback_namespace_marking_legacy(&store, "ns", &["b"]).unwrap();
         assert_eq!(report.rolled_back, 3);
@@ -969,7 +963,10 @@ mod tests {
         assert!(rollback_namespace(&store, "ns").is_err());
         // Mixed state still reads every original payload.
         for (key, value) in &originals {
-            assert_eq!(get_versioned(&store, "ns", key).unwrap(), Some(value.clone()));
+            assert_eq!(
+                get_versioned(&store, "ns", key).unwrap(),
+                Some(value.clone())
+            );
         }
         store.fail_put_at.set(None);
         let report = rollback_namespace(&store, "ns").unwrap();
@@ -996,7 +993,10 @@ mod tests {
         let report = migrate_namespace(&store, "ns").unwrap();
         assert_eq!(report.migrated, 0);
         assert_eq!(report.already_enveloped, 1);
-        assert_eq!(get_versioned(&store, "ns", "k").unwrap(), Some(b"raw".to_vec()));
+        assert_eq!(
+            get_versioned(&store, "ns", "k").unwrap(),
+            Some(b"raw".to_vec())
+        );
     }
 
     #[test]
@@ -1005,17 +1005,14 @@ mod tests {
         // zero marked keys present.
         let store = MemoryStore::new();
         store.put("ns", "plain", b"raw".to_vec()).unwrap();
-        let report =
-            migrate_namespace_marking_legacy(&store, "ns", &["absent"]).unwrap();
+        let report = migrate_namespace_marking_legacy(&store, "ns", &["absent"]).unwrap();
         assert_eq!(report.legacy_marked, 0);
         assert_eq!(report.migrated, 1);
 
         // A typo in the marking does not excuse the real conflict:
         // it stays unmarked, migration fails closed, nothing writes.
         let store = MemoryStore::new();
-        store
-            .put("ns", "conflict", b"WCS1legacy".to_vec())
-            .unwrap();
+        store.put("ns", "conflict", b"WCS1legacy".to_vec()).unwrap();
         assert!(migrate_namespace_marking_legacy(&store, "ns", &["conflcit"]).is_err());
         assert_eq!(
             store.get("ns", "conflict").unwrap(),
