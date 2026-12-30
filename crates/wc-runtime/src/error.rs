@@ -27,6 +27,18 @@ pub enum RuntimeError {
     CorruptAudit { primary: String, backup: String },
     /// Stored inbox bytes did not parse. Nothing was overwritten.
     CorruptInbox(&'static str),
+    /// Both inbox slots are present but neither is usable, or
+    /// both hold different ledgers at the same generation
+    /// (diverged writers). Nothing was overwritten.
+    CorruptInboxSlots { primary: String, backup: String },
+    /// The inbox generation counter reached `u64::MAX`; the
+    /// offer was not persisted and memory is unchanged.
+    InboxGenerationExhausted,
+    /// A previous offer's slot write failed ambiguously, so disk
+    /// may be ahead of this instance's memory. Fresh offers are
+    /// refused until the inbox is reopened, instead of
+    /// overwriting the possibly-recovered state.
+    InboxPoisoned,
     /// The single stored task-ledger snapshot did not parse.
     /// Nothing was overwritten.
     TaskSnapshot(SnapshotError),
@@ -67,6 +79,16 @@ impl fmt::Display for RuntimeError {
                 )
             }
             Self::CorruptInbox(why) => write!(f, "corrupt inbox: {why}"),
+            Self::CorruptInboxSlots { primary, backup } => {
+                write!(
+                    f,
+                    "inbox corrupt in both slots (primary: {primary}; backup: {backup})"
+                )
+            }
+            Self::InboxGenerationExhausted => f.write_str("inbox generation exhausted"),
+            Self::InboxPoisoned => {
+                f.write_str("inbox instance is poisoned by a partial write; reopen before offering")
+            }
             Self::TaskSnapshot(e) => write!(f, "task ledger snapshot error: {e}"),
             Self::CorruptTaskLedger { primary, backup } => {
                 write!(

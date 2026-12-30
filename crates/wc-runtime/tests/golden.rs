@@ -1,8 +1,9 @@
-//! Compatibility golden vectors for the `WCM1` mention layout and
-//! the `WCD1` dedup ledger record. These bytes are the frozen
-//! migration contract: changing them silently would strand stored
-//! inboxes, so a layout change needs a new magic instead. Values
-//! were computed independently of this crate and pinned here.
+//! Compatibility golden vectors for the `WCM1` mention layout,
+//! the legacy `WCD1` dedup ledger record, and its `WCD2`
+//! two-slot successor. These bytes are the frozen migration
+//! contract: changing them silently would strand stored inboxes,
+//! so a layout change needs a new magic instead. Values were
+//! computed independently of this crate and pinned here.
 
 use wc_channel::{DedupVerdict, MentionSignal};
 use wc_runtime::{decode_mention, encode_mention, ChannelInbox};
@@ -10,6 +11,13 @@ use wc_storage::MemoryStore;
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(text: &str) -> Vec<u8> {
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+        .collect()
 }
 
 fn golden_mention() -> MentionSignal {
@@ -35,22 +43,41 @@ fn golden_mention_bytes() {
 }
 
 #[test]
-fn golden_dedup_ledger_record_survives_reopen() {
-    let mut inbox = ChannelInbox::open(MemoryStore::new()).unwrap();
+fn golden_legacy_dedup_ledger_migrates_to_wcd2_slots() {
+    use wc_storage::Store;
+    // The pinned legacy record: WCD1 + count + fields, as written
+    // by the pre-two-slot inbox for (chan-1, msg-1, chatgpt).
+    let store = MemoryStore::new();
+    store
+        .put(
+            "runtime-inbox",
+            "dedup-ledger",
+            unhex("5743443101000000060000006368616e2d31050000006d73672d310700000063686174677074"),
+        )
+        .unwrap();
+    let mut inbox = ChannelInbox::open(store).unwrap();
+    assert!(inbox.migrated_from_legacy());
+    assert!(!inbox.recovered_from_backup());
+    assert_eq!(inbox.generation(), 1);
+    assert_eq!(inbox.len(), 1);
+    // The migrated key is a duplicate, not a fresh wake.
     assert_eq!(
         inbox.offer_mention(&golden_mention(), "chatgpt").unwrap(),
-        DedupVerdict::Fresh
+        DedupVerdict::Duplicate
     );
     let store = inbox.into_store();
-    // The stored record itself is pinned: WCD1 + count + fields.
-    use wc_storage::Store;
-    let stored = store.get("runtime-inbox", "dedup-ledger").unwrap().unwrap();
-    assert_eq!(
-        hex(&stored),
-        "5743443101000000060000006368616e2d31050000006d73672d310700000063686174677074"
-    );
-    // And the pinned bytes reopen as a duplicate, not a fresh wake.
+    // Legacy key deleted; both slots hold the pinned WCD2 record:
+    // magic + generation 1 + count + fields + FNV-1a checksum.
+    assert_eq!(store.get("runtime-inbox", "dedup-ledger").unwrap(), None);
+    let pinned = "57434432010000000000000001000000060000006368616e2d31050000006d73672d3107000000636861746770740bb6523646f4c8d8";
+    for slot in ["primary", "backup"] {
+        let stored = store.get("runtime-inbox", slot).unwrap().unwrap();
+        assert_eq!(stored.len(), 54, "{slot}");
+        assert_eq!(hex(&stored), pinned, "{slot}");
+    }
+    // Reopen is a plain two-slot open now, still duplicate.
     let mut reopened = ChannelInbox::open(store).unwrap();
+    assert!(!reopened.migrated_from_legacy());
     assert_eq!(
         reopened
             .offer_mention(&golden_mention(), "chatgpt")
