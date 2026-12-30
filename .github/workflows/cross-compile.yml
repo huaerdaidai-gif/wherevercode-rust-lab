@@ -150,17 +150,35 @@ jobs:
             -output target/WhereverCodeBindings.xcframework </dev/null
           find target/WhereverCodeBindings.xcframework -type f | sort
           echo "package: done"
-      - name: Parse Swift bindings and shell example
-        timeout-minutes: 3
+      # Type-check, not parse-only: emit the generated bindings as
+      # the WhereverCodeBindings module (with their FFI modulemap),
+      # then type-check the shell example against that module, so a
+      # throwing call inside a non-throwing autoclosure or a wrong
+      # generated signature fails CI. This still does not link an
+      # app target or load the staticlib on a device (NOT_RUN).
+      - name: Type-check Swift bindings and shell example
+        timeout-minutes: 5
         run: |
           set -euo pipefail
-          echo "swiftc -parse generated bindings"
-          swiftc -parse target/bindings/swift/*.swift </dev/null
-          echo "swiftc -parse shell example"
-          swiftc -parse \
+          mkdir -p target/swift-typecheck
+          module_map_args=()
+          for modulemap in target/bindings/swift/*.modulemap; do
+            module_map_args+=(-Xcc "-fmodule-map-file=$modulemap")
+          done
+          echo "swiftc -emit-module generated bindings (WhereverCodeBindings)"
+          swiftc -emit-module -module-name WhereverCodeBindings \
+            -emit-module-path target/swift-typecheck/WhereverCodeBindings.swiftmodule \
+            -I target/bindings/swift \
+            "${module_map_args[@]}" \
+            target/bindings/swift/*.swift </dev/null
+          echo "swiftc -typecheck shell example against WhereverCodeBindings"
+          swiftc -typecheck \
+            -I target/swift-typecheck \
+            -I target/bindings/swift \
+            "${module_map_args[@]}" \
             crates/wc-bindings/examples/shell/ios/CoreHandleSmoke.swift \
             </dev/null
-          echo "swiftc parse: done"
+          echo "swiftc type-check: done"
       - name: Check Apple artifact symbols
         timeout-minutes: 5
         run: |
