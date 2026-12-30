@@ -46,14 +46,24 @@ run_listing() {
   local out_file="$1"; shift
   echo "check-artifact-symbols: run: $*" >&2
   local secs="${WC_BINDINGS_NM_TIMEOUT:-60}"
+  local err_file rc=0
+  err_file="$(mktemp)"
   if command -v timeout >/dev/null 2>&1; then
-    timeout "$secs" "$@" </dev/null >"$out_file" 2>/dev/null
+    timeout "$secs" "$@" </dev/null >"$out_file" 2>"$err_file" || rc=$?
   elif command -v perl >/dev/null 2>&1; then
     # macOS ships no timeout(1); perl alarm + exec is the watchdog.
-    perl -e 'alarm shift; exec @ARGV' "$secs" "$@" </dev/null >"$out_file" 2>/dev/null
+    perl -e 'alarm shift; exec @ARGV' "$secs" "$@" </dev/null >"$out_file" 2>"$err_file" || rc=$?
   else
-    "$@" </dev/null >"$out_file" 2>/dev/null
+    "$@" </dev/null >"$out_file" 2>"$err_file" || rc=$?
   fi
+  if [[ "$rc" -ne 0 ]]; then
+    # Never swallow the tool's own error: the Darwin xcrun nm
+    # failure in run 52715998375 was undiagnosable without it.
+    echo "check-artifact-symbols: tool exit $rc: $*" >&2
+    tail -n 20 "$err_file" >&2 || true
+  fi
+  rm -f "$err_file"
+  return "$rc"
 }
 
 # Write the defined global symbols of $1 to file $2, one per line.
@@ -63,11 +73,8 @@ run_listing() {
 # and never run a dynamic-table listing on a static archive. On
 # Darwin, llvm-nm/nm --dynamic/-D over a Mach-O .a hung the apple
 # CI step to its timeout twice (run 52694510806) and again inside
-# this check (run 52708780775); macOS nm -g (external symbols)
-# is the single bounded listing for .a and .dylib there. Do not
-# add -U on Darwin: nm -gU over the iOS .a listed zero symbols
-# and failed the check in 1s (run 52712093662 attempt2), while
-# the required exports are external symbols nm -g does list.
+# this check (run 52708780775). Darwin uses one bounded system
+# nm listing instead (see below; -gU alone was empty for .a).
 # WC_BINDINGS_NM overrides the tool (used by --self-test) and
 # receives only the artifact path. No usable listing is a
 # failure, never a skip.
@@ -83,9 +90,41 @@ list_symbols() {
   case "$artifact" in
     *.a|*.dylib)
       if [[ "$os" == "Darwin" ]]; then
-        run_listing "$out_file" nm -g "$artifact" \
-          && [[ -s "$out_file" ]] && return
-        fail "nm -g listed no symbols for $artifact"
+        # nm -gU listed nothing for the iOS staticlib in CI
+        # (run 52712093662: 1s FAIL, no hang). List external
+        # symbols with the system nm via xcrun when available,
+        # then drop undefined (" U ") lines so only defined
+        # symbols remain; a required name that is merely an
+        # undefined reference must not pass.
+        # Prefer llvm-nm --defined-only (never --dynamic: that
+        # first listing was the original apple hang). System nm
+        # via xcrun failed outright in run 52715998375.
+        if command -v llvm-nm >/dev/null 2>&1; then
+          run_listing "$out_file" llvm-nm --defined-only -g "$artifact" \
+            && [[ -s "$out_file" ]] && return
+          fail "llvm-nm listed no defined symbols for $artifact"
+        fi
+        local -a darwin_nm=(nm)
+        if command -v xcrun >/dev/null 2>&1; then
+          darwin_nm=(xcrun nm)
+        fi
+        local raw_file
+        raw_file="$(mktemp)"
+        # shellcheck disable=SC2064
+        trap "rm -f \"$raw_file\"" RETURN
+        if [[ "$artifact" == *.dylib ]]; then
+          if run_listing "$raw_file" "${darwin_nm[@]}" -gU "$artifact" \
+              && [[ -s "$raw_file" ]]; then
+            cp "$raw_file" "$out_file"
+            return
+          fi
+          echo "check-artifact-symbols: -gU empty, retrying -g" >&2
+        fi
+        run_listing "$raw_file" "${darwin_nm[@]}" -g "$artifact" \
+          || fail "darwin nm -g failed for $artifact"
+        grep -Ev '^[[:space:]]*U[[:space:]]| U ' "$raw_file" >"$out_file" || true
+        [[ -s "$out_file" ]] && return
+        fail "darwin nm listed no defined symbols for $artifact"
       fi
       ;;
   esac
