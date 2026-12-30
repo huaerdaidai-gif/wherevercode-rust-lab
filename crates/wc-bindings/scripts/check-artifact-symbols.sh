@@ -63,8 +63,11 @@ run_listing() {
 # and never run a dynamic-table listing on a static archive. On
 # Darwin, llvm-nm/nm --dynamic/-D over a Mach-O .a hung the apple
 # CI step to its timeout twice (run 52694510806) and again inside
-# this check (run 52708780775). Darwin uses one bounded system
-# nm listing instead (see below; -gU alone was empty for .a).
+# this check (run 52708780775); macOS nm -g (external symbols)
+# is the single bounded listing for .a and .dylib there. Do not
+# add -U on Darwin: nm -gU over the iOS .a listed zero symbols
+# and failed the check in 1s (run 52712093662 attempt2), while
+# the required exports are external symbols nm -g does list.
 # WC_BINDINGS_NM overrides the tool (used by --self-test) and
 # receives only the artifact path. No usable listing is a
 # failure, never a skip.
@@ -80,33 +83,9 @@ list_symbols() {
   case "$artifact" in
     *.a|*.dylib)
       if [[ "$os" == "Darwin" ]]; then
-        # nm -gU listed nothing for the iOS staticlib in CI
-        # (run 52712093662: 1s FAIL, no hang). List external
-        # symbols with the system nm via xcrun when available,
-        # then drop undefined (" U ") lines so only defined
-        # symbols remain; a required name that is merely an
-        # undefined reference must not pass.
-        local -a darwin_nm=(nm)
-        if command -v xcrun >/dev/null 2>&1; then
-          darwin_nm=(xcrun nm)
-        fi
-        local raw_file
-        raw_file="$(mktemp)"
-        # shellcheck disable=SC2064
-        trap "rm -f \"$raw_file\"" RETURN
-        if [[ "$artifact" == *.dylib ]]; then
-          if run_listing "$raw_file" "${darwin_nm[@]}" -gU "$artifact" \
-              && [[ -s "$raw_file" ]]; then
-            cp "$raw_file" "$out_file"
-            return
-          fi
-          echo "check-artifact-symbols: -gU empty, retrying -g" >&2
-        fi
-        run_listing "$raw_file" "${darwin_nm[@]}" -g "$artifact" \
-          || fail "darwin nm -g failed for $artifact"
-        grep -Ev '^[[:space:]]*U[[:space:]]| U ' "$raw_file" >"$out_file" || true
-        [[ -s "$out_file" ]] && return
-        fail "darwin nm listed no defined symbols for $artifact"
+        run_listing "$out_file" nm -g "$artifact" \
+          && [[ -s "$out_file" ]] && return
+        fail "nm -g listed no symbols for $artifact"
       fi
       ;;
   esac
