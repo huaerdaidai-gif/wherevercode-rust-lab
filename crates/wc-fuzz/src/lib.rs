@@ -29,10 +29,12 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use wc_audit::{AuditLog, DecodeError};
 use wc_channel::MentionSignal;
+use wc_gateway::subscription::{SelectorStrategy, SubNode, SubscriptionGroup};
+use wc_gateway::{Rule, RuleAction, RuleSource};
 use wc_protocol::{Frame, MessageType};
 use wc_runtime::{
     decode_mention, decode_mention_frame_bytes, encode_mention, encode_mention_frame, FrameReader,
-    PersistentHand, RuntimeError,
+    PersistentGateway, PersistentHand, RuntimeError,
 };
 use wc_storage::{decode_envelope, encode_envelope, EnvelopeError, MemoryStore, Store};
 use wc_task_server::{SnapshotError, StartTask, TaskService};
@@ -68,11 +70,14 @@ pub enum Target {
     /// `wc-runtime` `WCH1` persistent-hand record decode, via
     /// `PersistentHand::open` slot arbitration.
     HandRecord,
+    /// `wc-runtime` `WCG1` persistent-gateway record decode,
+    /// via `PersistentGateway::open` slot arbitration.
+    GatewayRecord,
 }
 
 impl Target {
     /// Every target, in stable order.
-    pub fn all() -> [Target; 8] {
+    pub fn all() -> [Target; 9] {
         [
             Target::ProtocolFrame,
             Target::AuditLog,
@@ -82,6 +87,7 @@ impl Target {
             Target::TaskSnapshot,
             Target::SignalFrame,
             Target::HandRecord,
+            Target::GatewayRecord,
         ]
     }
 
@@ -96,6 +102,7 @@ impl Target {
             Target::TaskSnapshot => "task-snapshot",
             Target::SignalFrame => "signal-frame",
             Target::HandRecord => "hand-record",
+            Target::GatewayRecord => "gateway-record",
         }
     }
 
@@ -380,6 +387,53 @@ pub fn seeds(target: Target) -> Vec<Vec<u8>> {
                 bad_stopped,
             ]
         }
+        Target::GatewayRecord => {
+            // Valid record from the real writer: a user Reject
+            // rule plus a subscription group whose first node is
+            // circuit-broken and whose cursor has advanced.
+            let store = MemoryStore::new();
+            let mut gateway = PersistentGateway::open(store).expect("fresh gateway");
+            gateway
+                .set_user_rules(vec![Rule::new(
+                    "google.com",
+                    RuleAction::Reject,
+                    RuleSource::User,
+                )])
+                .expect("rules persist");
+            gateway
+                .set_subscription(Some(SubscriptionGroup::new(
+                    "subs",
+                    vec![
+                        SubNode::new("jp-01", Some(80)),
+                        SubNode::new("us-01", Some(150)),
+                    ],
+                    SelectorStrategy::RoundRobin,
+                    500,
+                )))
+                .expect("group persists");
+            gateway.select().expect("select persists");
+            for _ in 0..3 {
+                gateway.mark_failure(0).expect("failure persists");
+            }
+            let good = gateway
+                .into_store()
+                .get("runtime-gateway", "primary")
+                .expect("read slot")
+                .expect("record written");
+            let mut bad_magic = good.clone();
+            bad_magic[3] = b'9';
+            let mut bad_checksum = good.clone();
+            let last = bad_checksum.len() - 1;
+            bad_checksum[last] ^= 0xff;
+            vec![
+                Vec::new(),
+                b"WCG1".to_vec(),
+                good.clone(),
+                good[..good.len() - 3].to_vec(),
+                bad_magic,
+                bad_checksum,
+            ]
+        }
     }
 }
 
@@ -398,6 +452,7 @@ pub fn run_once(target: Target, input: &[u8]) -> Result<u64, String> {
         Target::TaskSnapshot => run_task_snapshot(input),
         Target::SignalFrame => run_signal_frame(input),
         Target::HandRecord => run_hand_record(input),
+        Target::GatewayRecord => run_gateway_record(input),
     }
 }
 
@@ -682,6 +737,49 @@ fn run_hand_record(input: &[u8]) -> Result<u64, String> {
     }
 }
 
+fn run_gateway_record(input: &[u8]) -> Result<u64, String> {
+    // Feed the mutant as both slots: a valid record opens with
+    // no repair writes and decides; a corrupt one fails closed
+    // with both slots byte-identical afterwards.
+    let store = MemoryStore::new();
+    store
+        .put("runtime-gateway", "primary", input.to_vec())
+        .map_err(|error| format!("seed primary: {error}"))?;
+    store
+        .put("runtime-gateway", "backup", input.to_vec())
+        .map_err(|error| format!("seed backup: {error}"))?;
+    match PersistentGateway::open(store) {
+        Ok(gateway) => {
+            if gateway.generation() == 0 {
+                return Err("opened gateway record has generation zero".into());
+            }
+            let rules = gateway.user_rules().len();
+            let nodes = gateway.subscription().map(|g| g.nodes().len()).unwrap_or(0);
+            gateway
+                .decide("mail.google.com")
+                .map_err(|error| format!("opened gateway cannot decide: {error}"))?;
+            let store = gateway.into_store();
+            for key in ["primary", "backup"] {
+                let slot = store
+                    .get("runtime-gateway", key)
+                    .map_err(|error| format!("read {key}: {error}"))?;
+                if slot.as_deref() != Some(input) {
+                    return Err(format!("valid gateway record rewrote {key} slot"));
+                }
+            }
+            Ok(class(&[1, len_bucket(rules), len_bucket(nodes)]))
+        }
+        Err(error) => {
+            let code = match error {
+                RuntimeError::CorruptGateway(_) => 1,
+                RuntimeError::CorruptGatewaySlots { .. } => 2,
+                _ => 3,
+            };
+            Ok(class(&[2, code, len_bucket(input.len())]))
+        }
+    }
+}
+
 /// Deterministic PRNG (xorshift64*), same family as the seeded
 /// property suites: a seed fully determines a run.
 #[derive(Debug, Clone)]
@@ -731,6 +829,8 @@ const DICTIONARY: &[&[u8]] = &[
     b"WCT9",
     b"WCH1",
     b"WCH9",
+    b"WCG1",
+    b"WCG9",
     &[0, 0, 0, 0],
     &[0xff, 0xff, 0xff, 0xff],
     &[1, 0, 0, 0, 0, 0, 0, 0],

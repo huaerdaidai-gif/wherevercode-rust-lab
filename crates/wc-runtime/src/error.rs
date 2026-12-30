@@ -3,6 +3,7 @@ use std::io;
 
 use wc_audit::DecodeError;
 use wc_channel::SignalError;
+use wc_gateway::validation::ValidationError;
 use wc_hand::HandError;
 use wc_storage::StorageError;
 use wc_task_server::SnapshotError;
@@ -93,6 +94,25 @@ pub enum RuntimeError {
     /// not confirm. `submit` / `reset_stop` are refused until
     /// the hand is reopened; `emergency_stop` still latches.
     HandPoisoned,
+    /// A gateway configuration failed validation (rules, group,
+    /// persisted caps). Nothing was written.
+    Gateway(ValidationError),
+    /// The single stored gateway record did not parse or
+    /// validate. Nothing was overwritten; starting fresh over
+    /// it could silently drop every user rule.
+    CorruptGateway(&'static str),
+    /// Both gateway slots are present but neither is usable, or
+    /// both hold different records at the same generation
+    /// (diverged writers). Nothing was overwritten.
+    CorruptGatewaySlots { primary: String, backup: String },
+    /// The gateway generation counter reached `u64::MAX`; the
+    /// mutation was not persisted and memory is unchanged.
+    GatewayGenerationExhausted,
+    /// A previous gateway mutation's slot write failed
+    /// ambiguously, so disk may hold a record this instance did
+    /// not confirm. Deciding and mutating are refused until
+    /// the gateway is reopened.
+    GatewayPoisoned,
 }
 
 impl fmt::Display for RuntimeError {
@@ -157,6 +177,18 @@ impl fmt::Display for RuntimeError {
             Self::HandPoisoned => f.write_str(
                 "hand instance is poisoned by a partial write; reopen before submitting",
             ),
+            Self::Gateway(e) => write!(f, "gateway validation error: {e}"),
+            Self::CorruptGateway(why) => write!(f, "corrupt gateway record: {why}"),
+            Self::CorruptGatewaySlots { primary, backup } => {
+                write!(
+                    f,
+                    "gateway record corrupt in both slots (primary: {primary}; backup: {backup})"
+                )
+            }
+            Self::GatewayGenerationExhausted => f.write_str("gateway generation exhausted"),
+            Self::GatewayPoisoned => f.write_str(
+                "gateway instance is poisoned by a partial write; reopen before deciding",
+            ),
         }
     }
 }
@@ -171,6 +203,7 @@ impl std::error::Error for RuntimeError {
             Self::Signal(e) => Some(e),
             Self::TaskSnapshot(e) => Some(e),
             Self::Hand(e) => Some(e),
+            Self::Gateway(e) => Some(e),
             _ => None,
         }
     }
@@ -203,5 +236,11 @@ impl From<HandError> for RuntimeError {
 impl From<SignalError> for RuntimeError {
     fn from(e: SignalError) -> Self {
         Self::Signal(e)
+    }
+}
+
+impl From<ValidationError> for RuntimeError {
+    fn from(e: ValidationError) -> Self {
+        Self::Gateway(e)
     }
 }

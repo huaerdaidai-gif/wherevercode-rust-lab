@@ -14,6 +14,12 @@ Public surface: `Rule` / `RuleAction` / `RuleSource` / `Decision` /
 
 Dependencies: none.
 
+Persistence and restart recovery live one layer up in
+`wc-runtime` (`PersistentGateway`, one `WCG1` two-slot record
+for config + user rules + subscription health/cursor);
+`SubscriptionGroup::restore` and `HealthState::restore` are
+the rehydration entry points it uses.
+
 Real-device verification: NOT_RUN. This crate only decides; wiring it
 to a real proxy/TUN on a phone is shell work and is not proven here.
 

@@ -1,7 +1,7 @@
 //! 网关配置开关。
 
 /// 网关配置开关
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GatewayConfig {
     pub cn_direct_enabled: bool,
     pub foreign_node_enabled: bool,

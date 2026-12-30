@@ -7,7 +7,9 @@ layout, the `wc-runtime` frame-stream resync reader, the
 `wc-task-server` `WCT1` whole-ledger snapshot, the
 `wc-runtime` signal frame (protocol frame + sequence prefix +
 `WCM1` record), and the `wc-runtime` `WCH1` persistent-hand
-record (via `PersistentHand::open` slot arbitration).
+record (via `PersistentHand::open` slot arbitration), and the
+`wc-runtime` `WCG1` persistent-gateway record (via
+`PersistentGateway::open` slot arbitration).
 
 It keeps a corpus pool (encoder-produced seeds, hand-shaped
 corrupt variants, plus any regression files), mutates pool
