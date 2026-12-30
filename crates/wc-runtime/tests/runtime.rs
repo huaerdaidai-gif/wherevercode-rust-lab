@@ -220,7 +220,11 @@ impl Store for FlakyStore {
 }
 
 #[test]
-fn failed_persist_rolls_back_so_retry_is_fresh() {
+fn failed_persist_rolls_back_poisons_and_reopen_retry_is_fresh() {
+    // The first slot write fails. The insert rolls back, but the
+    // instance is poisoned (an Err does not prove nothing
+    // landed), so the retry goes through reopen arbitration
+    // instead of overwriting from the stale baseline.
     let mention =
         MentionSignal::new("chan-1", "msg-1", "muse", vec!["chatgpt".into()], 42).unwrap();
     let store = FlakyStore {
@@ -229,6 +233,13 @@ fn failed_persist_rolls_back_so_retry_is_fresh() {
     };
     let mut inbox = ChannelInbox::open(store).unwrap();
     assert!(inbox.offer_mention(&mention, "chatgpt").is_err());
+    assert_eq!(inbox.len(), 0);
+    assert!(inbox.needs_reopen());
+    match inbox.offer_mention(&mention, "chatgpt") {
+        Err(RuntimeError::InboxPoisoned) => {}
+        other => panic!("expected InboxPoisoned, got {other:?}"),
+    }
+    let mut inbox = ChannelInbox::open(inbox.into_store()).unwrap();
     assert_eq!(inbox.len(), 0);
     assert_eq!(
         inbox.offer_mention(&mention, "chatgpt").unwrap(),
@@ -242,9 +253,10 @@ fn failed_persist_rolls_back_so_retry_is_fresh() {
 
 #[test]
 fn inbox_ledger_limit_is_enforced_on_write_not_just_read() {
-    // Seed a stored WCD1 ledger one key below the 1,000,000 read
-    // limit, directly as bytes (offering that many keys one by one
-    // would re-encode the whole record each time).
+    // Seed a stored legacy WCD1 ledger one key below the
+    // 1,000,000 read limit, directly as bytes (offering that many
+    // keys one by one would re-encode the whole record each
+    // time); open migrates it to the two WCD2 slots.
     const LIMIT: usize = 1_000_000;
     let mut bytes = Vec::with_capacity(24_000_000);
     bytes.extend_from_slice(b"WCD1");

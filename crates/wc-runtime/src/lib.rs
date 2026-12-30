@@ -30,9 +30,13 @@
 //!   fails closed instead of picking a winner (single-writer
 //!   host still required; see [`PersistentTaskService`]).
 //! - [`ChannelInbox`]: a persistent [`wc_channel::DedupLedger`] so a mention
-//!   re-delivered after a process restart is still a duplicate. A
-//!   failed persist rolls the in-memory insert back, so the caller
-//!   can retry instead of losing the signal.
+//!   re-delivered after a process restart is still a duplicate.
+//!   Stored as checksummed `WCD2` records in two
+//!   generation-arbitrated slots (legacy single-slot `WCD1`
+//!   records migrate on open; diverged writers fail closed). A
+//!   failed persist rolls the in-memory insert back and poisons
+//!   the instance until reopen, so a possibly-landed write is
+//!   arbitrated instead of overwritten.
 //! - [`encode_mention`] / [`decode_mention`]: the frozen `WCM1`
 //!   byte layout for a [`wc_channel::MentionSignal`], pinned by golden vectors
 //!   in `tests/golden.rs` for storage/wire migration.
