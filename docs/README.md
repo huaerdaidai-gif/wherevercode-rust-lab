@@ -13,6 +13,9 @@
 | [architecture.md](architecture.md) | 分层、9 个产品 crate 的职责与依赖图、纯逻辑边界、运行时缺口 |
 | [api.md](api.md) | 各 crate 公开 API 面、错误模型、FFI 面、兼容与版本规则 |
 | [migration-and-pullback.md](migration-and-pullback.md) | 迁移原则、拉回前置门、拉回顺序、双跑与回滚 |
+| [dependency-audit.md](dependency-audit.md) | syn 双版本去重：serde 家族锁文件钉版、CI --locked 与取舍 |
+| [rustsec-audit.md](rustsec-audit.md) | RustSec 已知漏洞审计门、ignore 策略与诚实边界 |
+| [unsafe-dependency-audit.md](unsafe-dependency-audit.md) | unsafe 禁令与直接依赖白名单审计 |
 | [remaining-checklist.md](remaining-checklist.md) | 全口径剩余清单、百分比权重与依据、快照基线 |
 
 核账快照基线：rust `main`
