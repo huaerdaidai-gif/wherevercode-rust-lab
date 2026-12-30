@@ -57,6 +57,20 @@ epoch 级幂等命名空间）。无网络、无持久化：宿主把自己的�
 决策引擎 + `Executor` trait（壳注入真实 tap/type/open）、审批门、
 急停闩、命令校验与超时、审计落账（长度+头哈希锚点防删尾）。
 审计校验失败即动作失败（fail-closed）。不做任何设备 IO。
+`*_with_audit_sink` 变体在每次审计追加后回调宿主持久化
+（`AuditSink`）：`hand_allowed` 先落盘才执行，sink 失败在
+执行前中止；sink 错误是 ambiguous（可能已落盘），重试前
+必须 restore/reopen，悬空 `hand_allowed` 的命令 id 保持拒绝。
+
+### wc-runtime
+真实 IO 层：协议帧流（损坏字节 resync）、`PersistentAudit`、
+`PersistentTaskService`（`WCT1` 双槽）、`ChannelInbox`
+（`WCD2` 双槽 + `WCD1` 迁移）、`PersistentHand`（hand 审计+
+锚点+急停闩一体的 `WCH1` 双槽记录，generation 仲裁、旧槽
+审计须为新槽前缀、等代分歧/双坏 fail-closed、部分写 poison
+待 reopen、急停在 poison 时仍闩锁并重试落盘）、`WCM1`
+mention 编解码与 `Signal` 帧信令。单写者宿主前提不变；
+真机/真执行器 NOT_RUN。
 
 ### wc-storage
 `Store` trait + `MemoryStore` + `FileStore`（临时文件 + fsync +

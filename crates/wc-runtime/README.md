@@ -8,7 +8,15 @@ generation-arbitrated slots, legacy `WCD1` migrated on open,
 diverged writers fail closed) that survives restart, a
 persistent `wc-task-server` dispatch ledger (`WCT1` snapshots in
 two generation-arbitrated slots, diverged writers fail closed),
-the frozen `WCM1` mention byte layout pinned by golden
+a persistent hand engine (`PersistentHand`: the `wc-hand`
+audit log, tail anchor and emergency-stop latch as one
+checksummed `WCH1` record in two generation-arbitrated
+slots; every audit append is durable before the operation
+proceeds, so `hand_allowed` lands before the executor runs
+and a restart keeps the stop latched and executed commands
+denied; diverged/corrupt slots fail closed, a partial write
+poisons the instance until reopen while emergency stop
+still latches), the frozen `WCM1` mention byte layout pinned by golden
 vectors, and channel signaling over the wire: a mention plus
 its per-channel sequence position in one `Signal` protocol
 frame (`encode_mention_frame` / `decode_mention_frame`), so a

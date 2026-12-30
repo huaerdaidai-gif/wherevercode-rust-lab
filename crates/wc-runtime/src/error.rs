@@ -3,6 +3,7 @@ use std::io;
 
 use wc_audit::DecodeError;
 use wc_channel::SignalError;
+use wc_hand::HandError;
 use wc_storage::StorageError;
 use wc_task_server::SnapshotError;
 
@@ -69,6 +70,29 @@ pub enum RuntimeError {
     /// A `Signal` frame payload did not parse (short sequence
     /// prefix, malformed `WCM1` record, trailing bytes).
     CorruptSignal(&'static str),
+    /// A hand-engine operation failed (validation, gate audit,
+    /// executor, or timeout). Durability failures surface as
+    /// [`RuntimeError::Storage`] / generation / poison variants
+    /// instead, never disguised as a hand error.
+    Hand(HandError),
+    /// The single stored hand record did not parse or verify.
+    /// Nothing was overwritten; starting fresh over it could
+    /// resurrect a stopped hand as running.
+    CorruptHand(&'static str),
+    /// Both hand slots are present but neither is usable, both
+    /// hold different records at the same generation, or the
+    /// higher generation's audit does not extend the older
+    /// slot's (diverged writers). Nothing was overwritten.
+    CorruptHandSlots { primary: String, backup: String },
+    /// The hand generation counter reached `u64::MAX`; the
+    /// operation was not persisted and, for `submit`, the
+    /// executor was never called.
+    HandGenerationExhausted,
+    /// A previous hand operation's slot write failed
+    /// ambiguously, so disk may hold a record this instance did
+    /// not confirm. `submit` / `reset_stop` are refused until
+    /// the hand is reopened; `emergency_stop` still latches.
+    HandPoisoned,
 }
 
 impl fmt::Display for RuntimeError {
@@ -121,6 +145,18 @@ impl fmt::Display for RuntimeError {
                 write!(f, "unexpected message type {got:?} for signal frame")
             }
             Self::CorruptSignal(why) => write!(f, "corrupt signal frame: {why}"),
+            Self::Hand(e) => write!(f, "hand error: {e}"),
+            Self::CorruptHand(why) => write!(f, "corrupt hand record: {why}"),
+            Self::CorruptHandSlots { primary, backup } => {
+                write!(
+                    f,
+                    "hand record corrupt in both slots (primary: {primary}; backup: {backup})"
+                )
+            }
+            Self::HandGenerationExhausted => f.write_str("hand generation exhausted"),
+            Self::HandPoisoned => f.write_str(
+                "hand instance is poisoned by a partial write; reopen before submitting",
+            ),
         }
     }
 }
@@ -134,6 +170,7 @@ impl std::error::Error for RuntimeError {
             Self::AuditDecode(e) => Some(e),
             Self::Signal(e) => Some(e),
             Self::TaskSnapshot(e) => Some(e),
+            Self::Hand(e) => Some(e),
             _ => None,
         }
     }
@@ -154,6 +191,12 @@ impl From<StorageError> for RuntimeError {
 impl From<wc_protocol::Error> for RuntimeError {
     fn from(e: wc_protocol::Error) -> Self {
         Self::Protocol(e)
+    }
+}
+
+impl From<HandError> for RuntimeError {
+    fn from(e: HandError) -> Self {
+        Self::Hand(e)
     }
 }
 

@@ -34,7 +34,7 @@ mod tests;
 
 pub use audit::{MAX_AUDIT_DETAIL_BYTES, MAX_AUDIT_FIELD_BYTES};
 pub use constants::{MAX_COORD, MAX_TEXT_BYTES, MAX_TIMEOUT_MS, OWN_PACKAGE};
-pub use engine::HandEngine;
+pub use engine::{AuditSink, HandEngine};
 pub use error::HandError;
 pub use executor::{Executor, Outcome};
 pub use gate::decide;

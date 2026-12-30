@@ -11,6 +11,22 @@ use crate::gate::decide;
 use crate::timeout::ensure_within_timeout_duration;
 use crate::types::{Command, Decision, DenyReason};
 
+/// Persistence callback for the `*_with_audit_sink` engine
+/// variants: called with the audit log, its `(len, head_hash)`
+/// anchor and the emergency-stop latch after every audit append
+/// (and, for `emergency_stop_with_audit_sink`, even when the
+/// audit append itself was rejected, so the latch can still be
+/// made durable). Returning `Err` aborts the operation at the
+/// point documented on each variant — in particular a failing
+/// sink on the `hand_allowed` record means the executor is
+/// never called, so nothing executes before its intent record
+/// is durable. A sink error is ambiguous (the write may have
+/// landed despite the error): callers must restore/reopen from
+/// the persisted state before retrying, because a landed
+/// `hand_allowed` with no outcome is treated as already
+/// executed on restore and the command id stays denied.
+pub type AuditSink<'a> = &'a mut dyn FnMut(&AuditLog, (usize, u64), bool) -> Result<(), HandError>;
+
 /// Hand engine: gate + executor + audit, with an emergency-stop latch
 /// that only an explicit `reset_stop` clears.
 #[derive(Debug, Default)]
@@ -67,17 +83,87 @@ impl HandEngine {
             && self.audit.verify().is_ok()
     }
 
+    fn persist(&self, sink: &mut Option<AuditSink<'_>>) -> Result<(), HandError> {
+        match sink {
+            Some(sink) => sink(&self.audit, self.audit_anchor(), self.stopped),
+            None => Ok(()),
+        }
+    }
+
+    fn record_persisted(
+        &mut self,
+        at_ms: i64,
+        actor: &str,
+        kind: &str,
+        subject: &str,
+        detail: &str,
+        sink: &mut Option<AuditSink<'_>>,
+    ) -> Result<(), HandError> {
+        self.record(at_ms, actor, kind, subject, detail)?;
+        self.persist(sink)
+    }
+
     pub fn emergency_stop(&mut self, at_ms: i64, actor: &str) -> Result<(), HandError> {
+        self.emergency_stop_inner(at_ms, actor, &mut None)
+    }
+
+    /// [`Self::emergency_stop`] with a durability sink: the latch
+    /// is set in memory first and the sink is called even if the
+    /// audit append was rejected, so a host can persist the
+    /// stopped state itself. A sink failure is returned (the
+    /// stop then holds in this instance only, never silently
+    /// claimed durable) and marks the audit degraded.
+    pub fn emergency_stop_with_audit_sink(
+        &mut self,
+        at_ms: i64,
+        actor: &str,
+        sink: AuditSink<'_>,
+    ) -> Result<(), HandError> {
+        self.emergency_stop_inner(at_ms, actor, &mut Some(sink))
+    }
+
+    fn emergency_stop_inner(
+        &mut self,
+        at_ms: i64,
+        actor: &str,
+        sink: &mut Option<AuditSink<'_>>,
+    ) -> Result<(), HandError> {
         // Latch first: the stop holds even if auditing it fails.
         self.stopped = true;
-        let result = self.record(at_ms, actor, "emergency_stop", "hand", "latch set");
-        if result.is_err() {
+        let record_result = self.record(at_ms, actor, "emergency_stop", "hand", "latch set");
+        let persist_result = self.persist(sink);
+        if record_result.is_err() || persist_result.is_err() {
             self.audit_degraded = true;
         }
-        result
+        // Durability failure outranks the audit-append failure:
+        // it decides whether the stop survives a restart.
+        persist_result.and(record_result)
     }
 
     pub fn reset_stop(&mut self, at_ms: i64, actor: &str) -> Result<(), HandError> {
+        self.reset_stop_inner(at_ms, actor, &mut None)
+    }
+
+    /// [`Self::reset_stop`] with a durability sink: the reset is
+    /// audited and persisted before the latch is released in
+    /// memory; a sink failure keeps the latch set in this
+    /// instance (the persisted write may still have landed —
+    /// ambiguous acknowledgement — so reopening arbitrates).
+    pub fn reset_stop_with_audit_sink(
+        &mut self,
+        at_ms: i64,
+        actor: &str,
+        sink: AuditSink<'_>,
+    ) -> Result<(), HandError> {
+        self.reset_stop_inner(at_ms, actor, &mut Some(sink))
+    }
+
+    fn reset_stop_inner(
+        &mut self,
+        at_ms: i64,
+        actor: &str,
+        sink: &mut Option<AuditSink<'_>>,
+    ) -> Result<(), HandError> {
         if self.audit_untrusted {
             return Err(HandError::AuditFailed(
                 "restored audit log failed integrity check".to_string(),
@@ -92,7 +178,14 @@ impl HandEngine {
             "hand",
             "latch cleared",
         )?;
+        // The sink must observe the post-reset latch, but a sink
+        // failure restores it in this instance.
         self.stopped = false;
+        if let Err(err) = self.persist(sink) {
+            self.stopped = true;
+            self.audit_degraded = true;
+            return Err(err);
+        }
         Ok(())
     }
 
@@ -105,6 +198,36 @@ impl HandEngine {
         cmd: &Command,
         executor: &mut E,
     ) -> Result<Outcome, HandError> {
+        self.submit_inner(at_ms, cmd, executor, &mut None)
+    }
+
+    /// [`Self::submit`] with a durability sink called after
+    /// every audit append. The `hand_allowed` record is
+    /// persisted before the executor runs: a sink failure there
+    /// aborts with the executor never called, and a crash after
+    /// it lands leaves a dangling `hand_allowed` that restore
+    /// treats as already executed, so the command cannot replay
+    /// after a restart. Outcome records are persisted before
+    /// success is reported; their sink failure surfaces as an
+    /// error (executed but not durably recorded is not success)
+    /// and the id stays denied.
+    pub fn submit_with_audit_sink<E: Executor>(
+        &mut self,
+        at_ms: i64,
+        cmd: &Command,
+        executor: &mut E,
+        sink: AuditSink<'_>,
+    ) -> Result<Outcome, HandError> {
+        self.submit_inner(at_ms, cmd, executor, &mut Some(sink))
+    }
+
+    fn submit_inner<E: Executor>(
+        &mut self,
+        at_ms: i64,
+        cmd: &Command,
+        executor: &mut E,
+        sink: &mut Option<AuditSink<'_>>,
+    ) -> Result<Outcome, HandError> {
         if self.audit_untrusted {
             return Err(HandError::AuditFailed(
                 "restored audit log failed integrity check".to_string(),
@@ -113,37 +236,47 @@ impl HandEngine {
         let decision = decide(cmd, self.stopped);
         match decision {
             Decision::Denied(reason) => {
-                self.record(
+                self.record_persisted(
                     at_ms,
                     &cmd.actor,
                     "hand_denied",
                     &cmd.id,
                     &format!("{reason:?}"),
+                    sink,
                 )?;
                 Ok(Outcome::Denied(reason))
             }
             Decision::NeedsConfirmation => {
-                self.record(
+                self.record_persisted(
                     at_ms,
                     &cmd.actor,
                     "hand_needs_confirmation",
                     &cmd.id,
                     "dangerous action in other app",
+                    sink,
                 )?;
                 Ok(Outcome::NeedsConfirmation)
             }
             Decision::Allow => {
                 if self.executed_ids.contains(&cmd.id) {
-                    self.record(
+                    self.record_persisted(
                         at_ms,
                         &cmd.actor,
                         "hand_denied",
                         &cmd.id,
                         "DuplicateCommand",
+                        sink,
                     )?;
                     return Ok(Outcome::Denied(DenyReason::DuplicateCommand));
                 }
-                self.record(at_ms, &cmd.actor, "hand_allowed", &cmd.id, "gate allow")?;
+                self.record_persisted(
+                    at_ms,
+                    &cmd.actor,
+                    "hand_allowed",
+                    &cmd.id,
+                    "gate allow",
+                    sink,
+                )?;
                 let started = Instant::now();
                 match executor.execute(cmd) {
                     Ok(report) => {
@@ -152,7 +285,14 @@ impl HandEngine {
                         self.executed_ids.insert(cmd.id.clone());
                         if let Err(err) = ensure_within_timeout_duration(cmd, started.elapsed()) {
                             if self
-                                .record(at_ms, &cmd.actor, "hand_failed", &cmd.id, &err.to_string())
+                                .record_persisted(
+                                    at_ms,
+                                    &cmd.actor,
+                                    "hand_failed",
+                                    &cmd.id,
+                                    &err.to_string(),
+                                    sink,
+                                )
                                 .is_err()
                             {
                                 self.audit_degraded = true;
@@ -161,9 +301,14 @@ impl HandEngine {
                         }
                         // Executed but unrecorded is not success:
                         // surface the audit failure and mark state.
-                        if let Err(err) =
-                            self.record(at_ms, &cmd.actor, "hand_executed", &cmd.id, &report)
-                        {
+                        if let Err(err) = self.record_persisted(
+                            at_ms,
+                            &cmd.actor,
+                            "hand_executed",
+                            &cmd.id,
+                            &report,
+                            sink,
+                        ) {
                             self.audit_degraded = true;
                             return Err(err);
                         }
@@ -179,7 +324,14 @@ impl HandEngine {
                         // Executor errors surface, never swallowed; the
                         // failure itself is audited best-effort.
                         if self
-                            .record(at_ms, &cmd.actor, "hand_failed", &cmd.id, &err.to_string())
+                            .record_persisted(
+                                at_ms,
+                                &cmd.actor,
+                                "hand_failed",
+                                &cmd.id,
+                                &err.to_string(),
+                                sink,
+                            )
                             .is_err()
                         {
                             self.audit_degraded = true;

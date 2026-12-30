@@ -4,9 +4,10 @@ Std-only mutational fuzz harness for every byte parser in the
 workspace: `wc-protocol` frames, the `wc-audit` `WCA1` log, the
 `wc-storage` `WCS1` envelope, the `wc-runtime` `WCM1` mention
 layout, the `wc-runtime` frame-stream resync reader, the
-`wc-task-server` `WCT1` whole-ledger snapshot, and the
+`wc-task-server` `WCT1` whole-ledger snapshot, the
 `wc-runtime` signal frame (protocol frame + sequence prefix +
-`WCM1` record).
+`WCM1` record), and the `wc-runtime` `WCH1` persistent-hand
+record (via `PersistentHand::open` slot arbitration).
 
 It keeps a corpus pool (encoder-produced seeds, hand-shaped
 corrupt variants, plus any regression files), mutates pool

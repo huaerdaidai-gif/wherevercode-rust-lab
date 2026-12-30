@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 wc-audit = { path = "../wc-audit" }
 wc-channel = { path = "../wc-channel" }
+wc-hand = { path = "../wc-hand" }
 wc-protocol = { path = "../wc-protocol" }
 wc-storage = { path = "../wc-storage" }
 wc-task-server = { path = "../wc-task-server" }

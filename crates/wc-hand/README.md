@@ -14,7 +14,14 @@ from a caller-supplied flag.
 
 Public surface: `Action` / `Risk` / `Target` / `Command` / `Decision`
 / `DenyReason` / `HandError`, `validate` / `decide`, the `Executor`
-trait, `Outcome` and `HandEngine`.
+trait, `Outcome` and `HandEngine`. The `*_with_audit_sink`
+engine variants call a host persistence callback (`AuditSink`)
+after every audit append — `hand_allowed` is handed to the
+sink before the executor runs, and a sink failure aborts
+before execution; `wc-runtime`'s `PersistentHand` wires this
+to durable two-slot storage. Sink errors are ambiguous (the
+write may have landed), so hosts restore/reopen before
+retrying a command id.
 
 Dependencies: `wc-audit`.
 
