@@ -172,8 +172,11 @@ The self-test proves the check can fail: it renames every checked
 declaration to a longer identifier, and separately wraps every
 checked declaration in a block comment, one at a time, and requires
 the check to reject each mutated copy. CI runs the self-test on
-Ubuntu. This still does not compile the generated bindings: real
-shell compile/link remains **NOT_RUN** (see Verification status).
+Ubuntu. The consistency check itself does not compile the generated
+bindings; separately, Apple CI emits a Swift module from them and
+type-checks the shell example (see Cross-compile CI). Real shell
+link and on-device loading remain **NOT_RUN** (see Verification
+status).
 
 ## Cross-compile CI
 
@@ -185,13 +188,40 @@ regenerates the bindings on every change to this crate or `wc-task-core`
 | --- | --- | --- |
 | `bindings-linux` | Ubuntu | Kotlin + Swift generation, FFI header/module map, and the structural surface check above (`check-bindings-consistency.sh`); `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-gnu` release libraries |
 | `android` | Ubuntu + NDK (`cargo-ndk`) | `libwc_bindings.so` for `arm64-v8a`, `armeabi-v7a`, `x86_64`, laid out as `jniLibs/<abi>/` |
-| `apple` | macOS | `aarch64-apple-ios` device + simulator (`aarch64`/`x86_64`, lipo-merged) `staticlib`s packaged by `xcodebuild -create-xcframework` with the generated header/module map; `aarch64`/`x86_64-apple-darwin` dylibs; generated Swift parse-checked |
+| `apple` | macOS | `aarch64-apple-ios` device + simulator (`aarch64`/`x86_64`, lipo-merged) `staticlib`s packaged by `xcodebuild -create-xcframework` with the generated header/module map; `aarch64`/`x86_64-apple-darwin` dylibs; generated Swift compiled to a `WhereverCodeBindings` module (`swiftc -emit-module`) and the iOS shell example type-checked against it (`swiftc -typecheck`); no app-target link or device/simulator loading (NOT_RUN) |
 | `windows` | Windows | `x86_64-pc-windows-msvc` release `wc_bindings.dll` |
 
 Host `cargo test` on Linux/macOS/Windows stays in `rust.yml`. A green
 cross-compile run proves the artifacts build and the bindings generate
 for the current exported surface; it does not prove any shell loads
 them.
+
+## Artifact symbol check and shell examples
+
+Generation proves the bindings declare the surface; it does not prove
+the built artifact exports the scaffolding symbols those bindings
+link against. `scripts/check-artifact-symbols.sh` closes that gap
+fail-closed: given built artifacts it requires the exact shell names
+(`libwc_bindings.so` / `.a` / `.dylib`, `wc_bindings.dll`) and the
+exported UniFFI symbols (`ffi_wc_bindings_uniffi_contract_version`,
+the `ffi_wc_bindings_rustbuffer_*` allocator pair, and a
+`uniffi_wc_bindings_checksum_*` entry). A missing file, unexpected
+name, missing symbol tool, or missing symbol all fail; `--self-test`
+proves the check can fail. `cross-compile.yml` runs it on the Linux,
+Android, and Apple artifacts it builds.
+
+The shell-side call sequence lives as contract examples in
+`examples/shell/android/CoreHandleSmoke.kt` and
+`examples/shell/ios/CoreHandleSmoke.swift`: construct `CoreHandle`,
+health-check, queue a task snapshot, close explicitly, with
+`BindingError` propagating (fail-closed). `tests/shell_examples.rs`
+pins their existence and shape. In CI the generated Swift bindings
+are compiled to a `WhereverCodeBindings` module with
+`swiftc -emit-module`, and the Swift example is type-checked against
+that module with `swiftc -typecheck`. Type-checking is not app
+linking: neither example is linked into a real shell or app target,
+the XCFramework/staticlib is not linked by this check, and no
+artifact has been loaded on a device or simulator (NOT_RUN).
 
 ## Shell integration (not yet done)
 
@@ -222,6 +252,11 @@ them.
   Android/iOS/macOS/Windows/Linux artifacts and regenerates the
   bindings with the structural surface check; the run for a given
   head is the evidence, not this file.
+- Artifact symbols: `scripts/check-artifact-symbols.sh` (with
+  `--self-test`) verifies the built artifacts export the UniFFI
+  scaffolding symbols under the exact shell artifact names; CI runs
+  it on the Linux/Android/Apple artifacts. Symbol presence is not
+  shell loading.
 - Real shell compile/link: **NOT_RUN** — no Android/iOS shell build
   compiles or links this crate or the generated bindings yet, and the
   XCFramework is not linked into any iOS app target.
