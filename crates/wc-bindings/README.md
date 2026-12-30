@@ -185,7 +185,7 @@ regenerates the bindings on every change to this crate or `wc-task-core`
 | --- | --- | --- |
 | `bindings-linux` | Ubuntu | Kotlin + Swift generation, FFI header/module map, and the structural surface check above (`check-bindings-consistency.sh`); `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-gnu` release libraries |
 | `android` | Ubuntu + NDK (`cargo-ndk`) | `libwc_bindings.so` for `arm64-v8a`, `armeabi-v7a`, `x86_64`, laid out as `jniLibs/<abi>/` |
-| `apple` | macOS | `aarch64-apple-ios` device + simulator (`aarch64`/`x86_64`, lipo-merged) `staticlib`s packaged by `xcodebuild -create-xcframework` with the generated header/module map; `aarch64`/`x86_64-apple-darwin` dylibs; generated Swift parse-checked |
+| `apple` | macOS | `aarch64-apple-ios` device + simulator (`aarch64`/`x86_64`, lipo-merged) `staticlib`s packaged by `xcodebuild -create-xcframework` with the generated header/module map; `aarch64`/`x86_64-apple-darwin` dylibs; generated Swift type-checked |
 | `windows` | Windows | `x86_64-pc-windows-msvc` release `wc_bindings.dll` |
 
 Host `cargo test` on Linux/macOS/Windows stays in `rust.yml`. A green
@@ -212,8 +212,11 @@ The shell-side call sequence lives as contract examples in
 `examples/shell/ios/CoreHandleSmoke.swift`: construct `CoreHandle`,
 health-check, queue a task snapshot, close explicitly, with
 `BindingError` propagating (fail-closed). `tests/shell_examples.rs`
-pins their existence and shape. The Swift example is parse-checked in
-CI; neither example is compiled or linked into a real shell, and no
+pins their existence and shape. The Swift example is type-checked in CI
+(`swiftc -emit-module` for the generated `WhereverCodeBindings`
+module, then `swiftc -typecheck` for the example); that is not an
+app-target compile or link. Neither example is compiled or linked
+into a real shell, and no
 artifact has been loaded on a device (NOT_RUN).
 
 ## Shell integration (not yet done)
