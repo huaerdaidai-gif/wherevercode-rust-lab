@@ -20,7 +20,7 @@ fn crc32_reference_vectors() {
 
 #[test]
 fn golden_frame_encodings() {
-    let cases: [(MessageType, &[u8], &str); 4] = [
+    let cases: [(MessageType, &[u8], &str); 5] = [
         (MessageType::Hello, b"", "5743010100000000b91eb047"),
         (
             MessageType::Task,
@@ -32,6 +32,7 @@ fn golden_frame_encodings() {
             b"\x00\xff",
             "574301050000000200ffef49de5f",
         ),
+        (MessageType::Signal, b"", "5743010700000000365e45e7"),
         (
             MessageType::Error,
             "错误".as_bytes(),
@@ -57,6 +58,7 @@ fn golden_message_type_wire_bytes() {
         (MessageType::Result, 4),
         (MessageType::Heartbeat, 5),
         (MessageType::Error, 6),
+        (MessageType::Signal, 7),
     ];
     for (message_type, byte) in expected {
         assert_eq!(message_type.to_byte(), byte);

@@ -18,6 +18,7 @@ fn round_trip_all_types() {
         MessageType::Result,
         MessageType::Heartbeat,
         MessageType::Error,
+        MessageType::Signal,
     ] {
         let frame = Frame::new(t, b"hello".to_vec()).unwrap();
         let bytes = frame.encode();
@@ -140,7 +141,7 @@ fn message_type_byte_round_trip_all() {
     for t in MessageType::all() {
         assert_eq!(MessageType::from_byte(t.to_byte()), Ok(t));
     }
-    assert_eq!(MessageType::all().len(), 6);
+    assert_eq!(MessageType::all().len(), 7);
 }
 
 #[test]

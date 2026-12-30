@@ -30,7 +30,10 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use wc_audit::{AuditLog, DecodeError};
 use wc_channel::MentionSignal;
 use wc_protocol::{Frame, MessageType};
-use wc_runtime::{decode_mention, encode_mention, FrameReader, RuntimeError};
+use wc_runtime::{
+    decode_mention, decode_mention_frame_bytes, encode_mention, encode_mention_frame, FrameReader,
+    RuntimeError,
+};
 use wc_storage::{decode_envelope, encode_envelope, EnvelopeError};
 use wc_task_server::{SnapshotError, StartTask, TaskService};
 
@@ -59,11 +62,14 @@ pub enum Target {
     FrameStream,
     /// `wc-task-server` `WCT1` whole-ledger snapshot decode.
     TaskSnapshot,
+    /// `wc-runtime` signal frame decode (protocol frame +
+    /// sequence prefix + `WCM1` mention record).
+    SignalFrame,
 }
 
 impl Target {
     /// Every target, in stable order.
-    pub fn all() -> [Target; 6] {
+    pub fn all() -> [Target; 7] {
         [
             Target::ProtocolFrame,
             Target::AuditLog,
@@ -71,6 +77,7 @@ impl Target {
             Target::Mention,
             Target::FrameStream,
             Target::TaskSnapshot,
+            Target::SignalFrame,
         ]
     }
 
@@ -83,6 +90,7 @@ impl Target {
             Target::Mention => "mention",
             Target::FrameStream => "frame-stream",
             Target::TaskSnapshot => "task-snapshot",
+            Target::SignalFrame => "signal-frame",
         }
     }
 
@@ -293,6 +301,35 @@ pub fn seeds(target: Target) -> Vec<Vec<u8>> {
                 bad_checksum,
             ]
         }
+        Target::SignalFrame => {
+            let signal = MentionSignal::new(
+                "chan-1",
+                "msg-1",
+                "muse",
+                vec!["chatgpt".to_owned(), "doubao".to_owned()],
+                1_700_000_000_000,
+            )
+            .expect("valid mention");
+            let good = encode_mention_frame(&signal, 7)
+                .expect("valid signal frame")
+                .encode();
+            // Right payload, wrong message type: must stay rejected.
+            let wrong_type = Frame::new(MessageType::Task, good[8..good.len() - 4].to_vec())
+                .expect("small payload")
+                .encode();
+            let mut zero_payload = 0u64.to_le_bytes().to_vec();
+            zero_payload.extend_from_slice(&encode_mention(&signal));
+            let zero_seq = Frame::new(MessageType::Signal, zero_payload)
+                .expect("small payload")
+                .encode();
+            vec![
+                Vec::new(),
+                good.clone(),
+                good[..good.len() - 2].to_vec(),
+                wrong_type,
+                zero_seq,
+            ]
+        }
     }
 }
 
@@ -309,6 +346,7 @@ pub fn run_once(target: Target, input: &[u8]) -> Result<u64, String> {
         Target::Mention => run_mention(input),
         Target::FrameStream => run_frame_stream(input),
         Target::TaskSnapshot => run_task_snapshot(input),
+        Target::SignalFrame => run_signal_frame(input),
     }
 }
 
@@ -518,6 +556,33 @@ fn run_task_snapshot(input: &[u8]) -> Result<u64, String> {
                 SnapshotError::ChecksumMismatch => 6,
                 SnapshotError::InvalidValue(_) => 7,
                 _ => 8,
+            };
+            Ok(class(&[2, code, len_bucket(input.len())]))
+        }
+    }
+}
+
+fn run_signal_frame(input: &[u8]) -> Result<u64, String> {
+    match decode_mention_frame_bytes(input) {
+        Ok(decoded) => {
+            let reencoded = encode_mention_frame(decoded.mention(), decoded.position().seq())
+                .map_err(|error| format!("decoded signal frame does not re-encode: {error}"))?
+                .encode();
+            if reencoded != input {
+                return Err("decoded signal frame does not re-encode byte-for-byte".into());
+            }
+            if decoded.position().channel_id() != decoded.mention().channel_id() {
+                return Err("signal position channel differs from mention channel".into());
+            }
+            Ok(class(&[1, len_bucket(decoded.mention().targets().len())]))
+        }
+        Err(error) => {
+            let code = match error {
+                RuntimeError::Protocol(_) => 1,
+                RuntimeError::UnexpectedMessageType { .. } => 2,
+                RuntimeError::CorruptSignal(_) => 3,
+                RuntimeError::Signal(_) => 4,
+                _ => 5,
             };
             Ok(class(&[2, code, len_bucket(input.len())]))
         }

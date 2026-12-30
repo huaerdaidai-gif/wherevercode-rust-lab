@@ -62,6 +62,13 @@ pub enum RuntimeError {
     Signal(SignalError),
     /// EOF arrived in the middle of a frame.
     TruncatedFrame { needed: usize, have: usize },
+    /// A frame handed to a typed payload decoder carries a
+    /// different message type than that decoder's contract. The
+    /// payload is never reinterpreted under another type.
+    UnexpectedMessageType { got: wc_protocol::MessageType },
+    /// A `Signal` frame payload did not parse (short sequence
+    /// prefix, malformed `WCM1` record, trailing bytes).
+    CorruptSignal(&'static str),
 }
 
 impl fmt::Display for RuntimeError {
@@ -110,6 +117,10 @@ impl fmt::Display for RuntimeError {
                     "truncated frame at EOF: need {needed} bytes, have {have}"
                 )
             }
+            Self::UnexpectedMessageType { got } => {
+                write!(f, "unexpected message type {got:?} for signal frame")
+            }
+            Self::CorruptSignal(why) => write!(f, "corrupt signal frame: {why}"),
         }
     }
 }
@@ -137,6 +148,12 @@ impl From<io::Error> for RuntimeError {
 impl From<StorageError> for RuntimeError {
     fn from(e: StorageError) -> Self {
         Self::Storage(e)
+    }
+}
+
+impl From<wc_protocol::Error> for RuntimeError {
+    fn from(e: wc_protocol::Error) -> Self {
+        Self::Protocol(e)
     }
 }
 
