@@ -11,19 +11,14 @@
 //!
 //! SPDX-License-Identifier: Apache-2.0
 
-const KOTLIN_EXAMPLE: &str =
-    include_str!("../examples/shell/android/CoreHandleSmoke.kt");
-const SWIFT_EXAMPLE: &str =
-    include_str!("../examples/shell/ios/CoreHandleSmoke.swift");
+const KOTLIN_EXAMPLE: &str = include_str!("../examples/shell/android/CoreHandleSmoke.kt");
+const SWIFT_EXAMPLE: &str = include_str!("../examples/shell/ios/CoreHandleSmoke.swift");
 const README: &str = include_str!("../README.md");
-const SYMBOL_SCRIPT: &str =
-    include_str!("../scripts/check-artifact-symbols.sh");
+const SYMBOL_SCRIPT: &str = include_str!("../scripts/check-artifact-symbols.sh");
 
 #[test]
 fn shell_examples_cover_construct_use_close() {
-    for (name, example) in
-        [("kotlin", KOTLIN_EXAMPLE), ("swift", SWIFT_EXAMPLE)]
-    {
+    for (name, example) in [("kotlin", KOTLIN_EXAMPLE), ("swift", SWIFT_EXAMPLE)] {
         assert!(
             example.contains("CoreHandle"),
             "{name} example must construct CoreHandle"
