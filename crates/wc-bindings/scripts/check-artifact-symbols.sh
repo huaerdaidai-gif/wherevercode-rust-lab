@@ -54,19 +54,22 @@ list_symbols() {
   # regular symbol table that actually carries the exports.
   # Stripped cdylibs keep only the dynamic table, staticlibs only
   # the regular one; the union covers both.
+  # One tool only, defined-global listings only, stdin closed:
+  # running every tool plus a full (non -g) nm listing over a
+  # release staticlib is unbounded work, and a tool invoked
+  # without a usable file argument must never block on stdin.
+  # The apple CI job hung twice inside this check's step for the
+  # full job timeout; keep each listing small and attributable.
   local out="" listing=""
   if command -v llvm-nm >/dev/null 2>&1; then
-    listing="$(llvm-nm --dynamic --defined-only -g "$artifact" 2>/dev/null || true)"
+    listing="$(llvm-nm --dynamic --defined-only -g "$artifact" </dev/null 2>/dev/null || true)"
     out+="$listing"$'\n'
-    listing="$(llvm-nm --defined-only -g "$artifact" 2>/dev/null || true)"
+    listing="$(llvm-nm --defined-only -g "$artifact" </dev/null 2>/dev/null || true)"
     out+="$listing"$'\n'
-  fi
-  if command -v nm >/dev/null 2>&1; then
-    listing="$(nm -D -g "$artifact" 2>/dev/null || true)"
+  elif command -v nm >/dev/null 2>&1; then
+    listing="$(nm -D -g "$artifact" </dev/null 2>/dev/null || true)"
     out+="$listing"$'\n'
-    listing="$(nm -g "$artifact" 2>/dev/null || true)"
-    out+="$listing"$'\n'
-    listing="$(nm "$artifact" 2>/dev/null || true)"
+    listing="$(nm -g "$artifact" </dev/null 2>/dev/null || true)"
     out+="$listing"$'\n'
   fi
   [[ -n "${out//[[:space:]]/}" ]] \
@@ -78,6 +81,7 @@ check_artifact() {
   local artifact="$1"
   [[ -f "$artifact" ]] || fail "artifact not found: $artifact"
   check_name "$artifact"
+  echo "check-artifact-symbols: listing $artifact" >&2
   local symbols
   symbols="$(list_symbols "$artifact")" || fail "symbol listing failed: $artifact"
   [[ -n "$symbols" ]] || fail "no symbols listed for $artifact"

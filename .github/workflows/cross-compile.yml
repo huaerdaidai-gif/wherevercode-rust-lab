@@ -123,28 +123,52 @@ jobs:
             cargo build -p wc-bindings --release --target "$target"
             file "target/$target/release/libwc_bindings.a"
           done
+      # Split with per-step timeouts: this combined step hung twice
+      # for the full 20-minute job timeout (attempt3/4 of run
+      # 52694510806) with no log line naming the stuck command.
+      # Each step now fails fast and identifies itself; stdin is
+      # closed so no tool can block reading it.
       - name: Package XCFramework (device + simulator)
+        timeout-minutes: 5
         run: |
           set -euo pipefail
+          echo "package: headers"
           mkdir -p target/xcframework-headers
           cp target/bindings/swift/*.h target/bindings/swift/*.modulemap \
             target/xcframework-headers/
+          echo "package: lipo simulator fat library"
           lipo -create \
             target/aarch64-apple-ios-sim/release/libwc_bindings.a \
             target/x86_64-apple-ios/release/libwc_bindings.a \
-            -output target/libwc_bindings-sim.a
+            -output target/libwc_bindings-sim.a </dev/null
+          echo "package: xcodebuild -create-xcframework"
           xcodebuild -create-xcframework \
             -library target/aarch64-apple-ios/release/libwc_bindings.a \
             -headers target/xcframework-headers \
             -library target/libwc_bindings-sim.a \
             -headers target/xcframework-headers \
-            -output target/WhereverCodeBindings.xcframework
+            -output target/WhereverCodeBindings.xcframework </dev/null
           find target/WhereverCodeBindings.xcframework -type f | sort
-          swiftc -parse target/bindings/swift/*.swift
-          swiftc -parse crates/wc-bindings/examples/shell/ios/CoreHandleSmoke.swift
+          echo "package: done"
+      - name: Parse Swift bindings and shell example
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          echo "swiftc -parse generated bindings"
+          swiftc -parse target/bindings/swift/*.swift </dev/null
+          echo "swiftc -parse shell example"
+          swiftc -parse \
+            crates/wc-bindings/examples/shell/ios/CoreHandleSmoke.swift \
+            </dev/null
+          echo "swiftc parse: done"
+      - name: Check Apple artifact symbols
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
           bash crates/wc-bindings/scripts/check-artifact-symbols.sh \
             target/aarch64-apple-ios/release/libwc_bindings.a \
-            target/aarch64-apple-darwin/release/libwc_bindings.dylib
+            target/aarch64-apple-darwin/release/libwc_bindings.dylib \
+            </dev/null
       - uses: actions/upload-artifact@v4
         with:
           name: wc-bindings-apple
