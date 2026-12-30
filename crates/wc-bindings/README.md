@@ -172,8 +172,11 @@ The self-test proves the check can fail: it renames every checked
 declaration to a longer identifier, and separately wraps every
 checked declaration in a block comment, one at a time, and requires
 the check to reject each mutated copy. CI runs the self-test on
-Ubuntu. This still does not compile the generated bindings: real
-shell compile/link remains **NOT_RUN** (see Verification status).
+Ubuntu. The consistency check itself does not compile the generated
+bindings; separately, Apple CI emits a Swift module from them and
+type-checks the shell example (see Cross-compile CI). Real shell
+link and on-device loading remain **NOT_RUN** (see Verification
+status).
 
 ## Cross-compile CI
 
@@ -185,7 +188,7 @@ regenerates the bindings on every change to this crate or `wc-task-core`
 | --- | --- | --- |
 | `bindings-linux` | Ubuntu | Kotlin + Swift generation, FFI header/module map, and the structural surface check above (`check-bindings-consistency.sh`); `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-gnu` release libraries |
 | `android` | Ubuntu + NDK (`cargo-ndk`) | `libwc_bindings.so` for `arm64-v8a`, `armeabi-v7a`, `x86_64`, laid out as `jniLibs/<abi>/` |
-| `apple` | macOS | `aarch64-apple-ios` device + simulator (`aarch64`/`x86_64`, lipo-merged) `staticlib`s packaged by `xcodebuild -create-xcframework` with the generated header/module map; `aarch64`/`x86_64-apple-darwin` dylibs; generated Swift type-checked |
+| `apple` | macOS | `aarch64-apple-ios` device + simulator (`aarch64`/`x86_64`, lipo-merged) `staticlib`s packaged by `xcodebuild -create-xcframework` with the generated header/module map; `aarch64`/`x86_64-apple-darwin` dylibs; generated Swift compiled to a `WhereverCodeBindings` module (`swiftc -emit-module`) and the iOS shell example type-checked against it (`swiftc -typecheck`); no app-target link or device/simulator loading (NOT_RUN) |
 | `windows` | Windows | `x86_64-pc-windows-msvc` release `wc_bindings.dll` |
 
 Host `cargo test` on Linux/macOS/Windows stays in `rust.yml`. A green
@@ -212,12 +215,13 @@ The shell-side call sequence lives as contract examples in
 `examples/shell/ios/CoreHandleSmoke.swift`: construct `CoreHandle`,
 health-check, queue a task snapshot, close explicitly, with
 `BindingError` propagating (fail-closed). `tests/shell_examples.rs`
-pins their existence and shape. The Swift example is type-checked in CI
-(`swiftc -emit-module` for the generated `WhereverCodeBindings`
-module, then `swiftc -typecheck` for the example); that is not an
-app-target compile or link. Neither example is compiled or linked
-into a real shell, and no
-artifact has been loaded on a device (NOT_RUN).
+pins their existence and shape. In CI the generated Swift bindings
+are compiled to a `WhereverCodeBindings` module with
+`swiftc -emit-module`, and the Swift example is type-checked against
+that module with `swiftc -typecheck`. Type-checking is not app
+linking: neither example is linked into a real shell or app target,
+the XCFramework/staticlib is not linked by this check, and no
+artifact has been loaded on a device or simulator (NOT_RUN).
 
 ## Shell integration (not yet done)
 
