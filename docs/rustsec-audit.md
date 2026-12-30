@@ -11,8 +11,9 @@ real-device / real-shell verification is NOT_RUN.
 the two direct external dependencies (`uniffi` 0.28, `camino` 1), and
 states plainly that a transitive audit is still owed. This change
 closes that item for known-vulnerability advisories: the full
-resolved dependency graph (70 packages at baseline, almost all of
-them transitive through `uniffi`) is checked against the RustSec
+resolved dependency graph (69 packages after the syn
+deduplication in `docs/dependency-audit.md`, almost all of them
+transitive through `uniffi`) is checked against the RustSec
 advisory database on every push, every pull request, and weekly on
 the default branch, so a newly published advisory against an
 unchanged graph surfaces without waiting for a code change.
@@ -21,9 +22,10 @@ unchanged graph surfaces without waiting for a code change.
 
 The `audit` job in `.github/workflows/rust.yml`:
 
-1. Resolves the newest compatible dependency graph
-   (`cargo generate-lockfile`; `Cargo.lock` is gitignored in this
-   lab, so this is the same graph CI builds).
+1. Uses the committed `Cargo.lock` as-is. The lockfile is the
+   audited graph: CI builds with `--locked`, so what is audited is
+   exactly what is built (see `docs/dependency-audit.md` for why
+   re-resolving would silently change the graph).
 2. Runs `cargo audit` (installed prebuilt via
    `taiki-e/install-action`, no new workspace dependency, so the
    direct-dependency audit gate is unaffected).
@@ -53,8 +55,8 @@ acceptable; bump the dependency instead.
   about vulnerabilities without a RustSec entry, and nothing about
   licenses. A license/bans/sources pass (`cargo-deny`) remains
   possible future work before any crate graduates out of this lab.
-- The one duplicated crate in the baseline graph is `syn`
-  (2.0.119 + 3.0.12, both build-time proc-macro support pulled in
-  transitively); deduplication is tracked separately and is not
-  claimed here.
+- The baseline graph duplicated `syn` (2.0.119 + 3.0.12, both
+  build-time proc-macro support pulled in transitively). That is
+  fixed by the committed-lockfile pin documented in
+  `docs/dependency-audit.md`; only `syn 2.0.119` remains.
 - Real-device verification: NOT_RUN.
