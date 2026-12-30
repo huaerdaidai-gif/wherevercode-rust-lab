@@ -39,42 +39,80 @@ check_name() {
   esac
 }
 
-# Print the defined global symbols of $1, one per line. WC_BINDINGS_NM
-# overrides the tool (used by --self-test); otherwise prefer llvm-nm,
-# then nm. No tool is a failure, never a skip.
+# Run one symbol-listing command with a hard watchdog so a stuck
+# tool fails fast and names itself in the log instead of hanging
+# the CI job. WC_BINDINGS_NM_TIMEOUT overrides the seconds.
+run_listing() {
+  local out_file="$1"; shift
+  echo "check-artifact-symbols: run: $*" >&2
+  local secs="${WC_BINDINGS_NM_TIMEOUT:-60}"
+  if command -v timeout >/dev/null 2>&1; then
+    timeout "$secs" "$@" </dev/null >"$out_file" 2>/dev/null
+  elif command -v perl >/dev/null 2>&1; then
+    # macOS ships no timeout(1); perl alarm + exec is the watchdog.
+    perl -e 'alarm shift; exec @ARGV' "$secs" "$@" </dev/null >"$out_file" 2>/dev/null
+  else
+    "$@" </dev/null >"$out_file" 2>/dev/null
+  fi
+}
+
+# Write the defined global symbols of $1 to file $2, one per line.
+# Exactly one listing mode per artifact kind, streamed to a file:
+# never merge listings into a shell variable (pattern substitution
+# and glob matching over a release staticlib table is unbounded),
+# and never run a dynamic-table listing on a static archive. On
+# Darwin, llvm-nm/nm --dynamic/-D over a Mach-O .a hung the apple
+# CI step to its timeout twice (run 52694510806) and again inside
+# this check (run 52708780775); macOS nm -gU (external, defined
+# only) is the single bounded listing for .a and .dylib there.
+# WC_BINDINGS_NM overrides the tool (used by --self-test) and
+# receives only the artifact path. No usable listing is a
+# failure, never a skip.
 list_symbols() {
-  local artifact="$1"
+  local artifact="$1" out_file="$2"
   if [[ -n "${WC_BINDINGS_NM:-}" ]]; then
-    "$WC_BINDINGS_NM" "$artifact"
-    return
+    run_listing "$out_file" "$WC_BINDINGS_NM" "$artifact" \
+      && [[ -s "$out_file" ]] && return
+    fail "symbol tool failed for $artifact"
   fi
-  # Merge every listing mode instead of taking the first non-empty
-  # one: nm -D on a staticlib prints archive member headers (so the
-  # output is non-empty) but no symbols, which would shadow the
-  # regular symbol table that actually carries the exports.
-  # Stripped cdylibs keep only the dynamic table, staticlibs only
-  # the regular one; the union covers both.
-  # One tool only, defined-global listings only, stdin closed:
-  # running every tool plus a full (non -g) nm listing over a
-  # release staticlib is unbounded work, and a tool invoked
-  # without a usable file argument must never block on stdin.
-  # The apple CI job hung twice inside this check's step for the
-  # full job timeout; keep each listing small and attributable.
-  local out="" listing=""
+  local os
+  os="$(uname -s 2>/dev/null || echo unknown)"
+  case "$artifact" in
+    *.a|*.dylib)
+      if [[ "$os" == "Darwin" ]]; then
+        run_listing "$out_file" nm -gU "$artifact" \
+          && [[ -s "$out_file" ]] && return
+        fail "nm -gU listed no symbols for $artifact"
+      fi
+      ;;
+  esac
   if command -v llvm-nm >/dev/null 2>&1; then
-    listing="$(llvm-nm --dynamic --defined-only -g "$artifact" </dev/null 2>/dev/null || true)"
-    out+="$listing"$'\n'
-    listing="$(llvm-nm --defined-only -g "$artifact" </dev/null 2>/dev/null || true)"
-    out+="$listing"$'\n'
+    case "$artifact" in
+      *.so)
+        # Stripped cdylibs keep only the dynamic table.
+        if run_listing "$out_file" llvm-nm --dynamic --defined-only -g "$artifact" \
+            && [[ -s "$out_file" ]]; then
+          return
+        fi
+        ;;
+    esac
+    run_listing "$out_file" llvm-nm --defined-only -g "$artifact" \
+      && [[ -s "$out_file" ]] && return
+    fail "llvm-nm listed no symbols for $artifact"
   elif command -v nm >/dev/null 2>&1; then
-    listing="$(nm -D -g "$artifact" </dev/null 2>/dev/null || true)"
-    out+="$listing"$'\n'
-    listing="$(nm -g "$artifact" </dev/null 2>/dev/null || true)"
-    out+="$listing"$'\n'
+    case "$artifact" in
+      *.so)
+        if run_listing "$out_file" nm -D -g --defined-only "$artifact" \
+            && [[ -s "$out_file" ]]; then
+          return
+        fi
+        ;;
+    esac
+    run_listing "$out_file" nm -g --defined-only "$artifact" \
+      && [[ -s "$out_file" ]] && return
+    fail "nm listed no symbols for $artifact"
   fi
-  [[ -n "${out//[[:space:]]/}" ]] \
-    || fail "no symbol tool could list symbols for $artifact (need llvm-nm or nm)"
-  printf '%s\n' "$out"
+  fail "no symbol tool could list symbols for $artifact (need llvm-nm or nm)"
 }
 
 check_artifact() {
@@ -82,19 +120,18 @@ check_artifact() {
   [[ -f "$artifact" ]] || fail "artifact not found: $artifact"
   check_name "$artifact"
   echo "check-artifact-symbols: listing $artifact" >&2
-  local symbols
-  symbols="$(list_symbols "$artifact")" || fail "symbol listing failed: $artifact"
-  [[ -n "$symbols" ]] || fail "no symbols listed for $artifact"
+  local symbols_file
+  symbols_file="$(mktemp)"
+  # shellcheck disable=SC2064
+  trap "rm -f \"$symbols_file\"" RETURN
+  list_symbols "$artifact" "$symbols_file"
+  [[ -s "$symbols_file" ]] || fail "no symbols listed for $artifact"
   local needle
   for needle in "${required_substrings[@]}"; do
-    # Bash substring match, not grep -q on a pipe: with pipefail, grep
-    # exiting on the first match of a huge staticlib symbol table
-    # SIGPIPEs the writer and the pipeline reports failure even
-    # though the symbol is present.
-    case "$symbols" in
-      *"$needle"*) ;;
-      *) fail "$artifact is missing exported symbol containing: $needle" ;;
-    esac
+    # grep on a file: fast on huge tables, no pipe/SIGPIPE and no
+    # shell-variable glob over the whole listing.
+    grep -Fq -- "$needle" "$symbols_file" \
+      || fail "$artifact is missing exported symbol containing: $needle"
   done
   echo "check-artifact-symbols: OK $artifact"
 }
