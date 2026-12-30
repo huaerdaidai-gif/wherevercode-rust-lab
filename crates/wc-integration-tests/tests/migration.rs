@@ -13,7 +13,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use wc_audit::AuditLog;
 use wc_storage::{
-    get_versioned, migrate_namespace, put_versioned, rollback_namespace, FileStore, Store,
+    get_versioned, migrate_namespace, migrate_namespace_marking_legacy, put_versioned,
+    rollback_namespace, rollback_namespace_marking_legacy, FileStore, Store,
 };
 
 struct TempDir(PathBuf);
@@ -114,5 +115,72 @@ fn legacy_audit_bytes_migrate_reopen_and_roll_back_losslessly() {
         );
         let log = AuditLog::from_bytes(&legacy_bytes).expect("decode rolled-back log");
         assert_eq!(log.verify(), Ok(()));
+    }
+}
+
+#[test]
+fn marked_conflict_and_unmarked_fail_closed_survive_reopen() {
+    let dir = TempDir::new("migration-marked");
+    // Historical raw bytes colliding with the reserved WCS<digit>
+    // prefix, a plain raw value, and an already-enveloped value:
+    // the full mixed namespace, on disk.
+    let conflict = b"WCS7\x00\xffhistorical-raw".to_vec();
+    {
+        let store = FileStore::new(&dir.0).expect("open store");
+        store
+            .put("audit", "conflict", conflict.clone())
+            .expect("write conflict raw");
+        store
+            .put("audit", "plain", b"raw".to_vec())
+            .expect("write plain raw");
+        put_versioned(&store, "audit", "already", b"new-format").expect("write enveloped value");
+
+        // Unmarked, the conflict fails closed before any write.
+        assert!(migrate_namespace(&store, "audit").is_err());
+        assert_eq!(
+            store.get("audit", "conflict").unwrap(),
+            Some(conflict.clone())
+        );
+        assert_eq!(store.get("audit", "plain").unwrap(), Some(b"raw".to_vec()));
+
+        // Explicitly marked, it migrates byte-for-byte.
+        let report = migrate_namespace_marking_legacy(&store, "audit", &["conflict"])
+            .expect("marked migration");
+        assert_eq!(report.scanned, 3);
+        assert_eq!(report.migrated, 2);
+        assert_eq!(report.already_enveloped, 1);
+        assert_eq!(report.legacy_marked, 1);
+    }
+    {
+        // After reopen the conflict payload is exact, re-running
+        // with the same marking is a no-op, and marked rollback
+        // restores the historical raw bytes byte-for-byte.
+        let store = FileStore::new(&dir.0).expect("reopen store");
+        assert_eq!(
+            get_versioned(&store, "audit", "conflict").unwrap(),
+            Some(conflict.clone())
+        );
+        let again = migrate_namespace_marking_legacy(&store, "audit", &["conflict"])
+            .expect("re-migrate marked");
+        assert_eq!(again.migrated, 0);
+        assert_eq!(again.already_enveloped, 3);
+
+        let rollback = rollback_namespace_marking_legacy(&store, "audit", &["conflict"])
+            .expect("marked rollback");
+        assert_eq!(rollback.rolled_back, 3);
+        assert_eq!(rollback.already_legacy, 0);
+        assert_eq!(
+            store.get("audit", "conflict").unwrap(),
+            Some(conflict.clone())
+        );
+        assert_eq!(store.get("audit", "plain").unwrap(), Some(b"raw".to_vec()));
+        assert_eq!(
+            store.get("audit", "already").unwrap(),
+            Some(b"new-format".to_vec())
+        );
+        let again = rollback_namespace_marking_legacy(&store, "audit", &["conflict"])
+            .expect("re-rollback marked");
+        assert_eq!(again.rolled_back, 0);
+        assert_eq!(again.already_legacy, 3);
     }
 }
