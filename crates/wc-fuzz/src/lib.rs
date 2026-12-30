@@ -32,9 +32,9 @@ use wc_channel::MentionSignal;
 use wc_protocol::{Frame, MessageType};
 use wc_runtime::{
     decode_mention, decode_mention_frame_bytes, encode_mention, encode_mention_frame, FrameReader,
-    RuntimeError,
+    PersistentHand, RuntimeError,
 };
-use wc_storage::{decode_envelope, encode_envelope, EnvelopeError};
+use wc_storage::{decode_envelope, encode_envelope, EnvelopeError, MemoryStore, Store};
 use wc_task_server::{SnapshotError, StartTask, TaskService};
 
 /// Largest input the harness will feed a parser by default.
@@ -65,11 +65,14 @@ pub enum Target {
     /// `wc-runtime` signal frame decode (protocol frame +
     /// sequence prefix + `WCM1` mention record).
     SignalFrame,
+    /// `wc-runtime` `WCH1` persistent-hand record decode, via
+    /// `PersistentHand::open` slot arbitration.
+    HandRecord,
 }
 
 impl Target {
     /// Every target, in stable order.
-    pub fn all() -> [Target; 7] {
+    pub fn all() -> [Target; 8] {
         [
             Target::ProtocolFrame,
             Target::AuditLog,
@@ -78,6 +81,7 @@ impl Target {
             Target::FrameStream,
             Target::TaskSnapshot,
             Target::SignalFrame,
+            Target::HandRecord,
         ]
     }
 
@@ -91,6 +95,7 @@ impl Target {
             Target::FrameStream => "frame-stream",
             Target::TaskSnapshot => "task-snapshot",
             Target::SignalFrame => "signal-frame",
+            Target::HandRecord => "hand-record",
         }
     }
 
@@ -330,6 +335,51 @@ pub fn seeds(target: Target) -> Vec<Vec<u8>> {
                 zero_seq,
             ]
         }
+        Target::HandRecord => {
+            // Valid records from the real writer: a stopped hand
+            // (one audit entry) and a running hand after reset.
+            let store = MemoryStore::new();
+            let mut hand = PersistentHand::open(store).expect("fresh hand");
+            hand.emergency_stop(1_700_000_000_000, "funk")
+                .expect("stop persists");
+            let stopped = hand
+                .into_store()
+                .get("runtime-hand", "primary")
+                .expect("read slot")
+                .expect("record written");
+            let store = MemoryStore::new();
+            store
+                .put("runtime-hand", "primary", stopped.clone())
+                .expect("seed slot");
+            store
+                .put("runtime-hand", "backup", stopped.clone())
+                .expect("seed slot");
+            let mut hand = PersistentHand::open(store).expect("reopen stopped");
+            hand.reset_stop(1_700_000_001_000, "funk")
+                .expect("reset persists");
+            let running = hand
+                .into_store()
+                .get("runtime-hand", "primary")
+                .expect("read slot")
+                .expect("record written");
+            let mut bad_magic = stopped.clone();
+            bad_magic[3] = b'9';
+            let mut bad_checksum = stopped.clone();
+            let last = bad_checksum.len() - 1;
+            bad_checksum[last] ^= 0xff;
+            let mut bad_stopped = stopped.clone();
+            bad_stopped[12] = 2;
+            vec![
+                Vec::new(),
+                b"WCH1".to_vec(),
+                stopped.clone(),
+                running,
+                stopped[..stopped.len() - 3].to_vec(),
+                bad_magic,
+                bad_checksum,
+                bad_stopped,
+            ]
+        }
     }
 }
 
@@ -347,6 +397,7 @@ pub fn run_once(target: Target, input: &[u8]) -> Result<u64, String> {
         Target::FrameStream => run_frame_stream(input),
         Target::TaskSnapshot => run_task_snapshot(input),
         Target::SignalFrame => run_signal_frame(input),
+        Target::HandRecord => run_hand_record(input),
     }
 }
 
@@ -589,6 +640,48 @@ fn run_signal_frame(input: &[u8]) -> Result<u64, String> {
     }
 }
 
+fn run_hand_record(input: &[u8]) -> Result<u64, String> {
+    // Feed the mutant as both slots: a valid record opens with
+    // no repair writes, a corrupt one fails closed with both
+    // slots byte-identical afterwards.
+    let store = MemoryStore::new();
+    store
+        .put("runtime-hand", "primary", input.to_vec())
+        .map_err(|error| format!("seed primary: {error}"))?;
+    store
+        .put("runtime-hand", "backup", input.to_vec())
+        .map_err(|error| format!("seed backup: {error}"))?;
+    match PersistentHand::open(store) {
+        Ok(hand) => {
+            if !hand.engine().verify_audit() {
+                return Err("opened hand audit does not verify".into());
+            }
+            if hand.generation() == 0 {
+                return Err("opened hand record has generation zero".into());
+            }
+            let stopped = hand.is_stopped();
+            let store = hand.into_store();
+            for key in ["primary", "backup"] {
+                let slot = store
+                    .get("runtime-hand", key)
+                    .map_err(|error| format!("read {key}: {error}"))?;
+                if slot.as_deref() != Some(input) {
+                    return Err(format!("valid hand record rewrote {key} slot"));
+                }
+            }
+            Ok(class(&[1, u64::from(stopped)]))
+        }
+        Err(error) => {
+            let code = match error {
+                RuntimeError::CorruptHand(_) => 1,
+                RuntimeError::CorruptHandSlots { .. } => 2,
+                _ => 3,
+            };
+            Ok(class(&[2, code, len_bucket(input.len())]))
+        }
+    }
+}
+
 /// Deterministic PRNG (xorshift64*), same family as the seeded
 /// property suites: a seed fully determines a run.
 #[derive(Debug, Clone)]
@@ -636,6 +729,8 @@ const DICTIONARY: &[&[u8]] = &[
     b"WCS9",
     b"WCT1",
     b"WCT9",
+    b"WCH1",
+    b"WCH9",
     &[0, 0, 0, 0],
     &[0xff, 0xff, 0xff, 0xff],
     &[1, 0, 0, 0, 0, 0, 0, 0],

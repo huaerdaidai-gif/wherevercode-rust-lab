@@ -37,6 +37,15 @@
 //!   failed persist rolls the in-memory insert back and poisons
 //!   the instance until reopen, so a possibly-landed write is
 //!   arbitrated instead of overwritten.
+//! - [`PersistentHand`]: the [`wc_hand::HandEngine`] decision
+//!   core with its audit log, tail anchor and emergency-stop
+//!   latch persisted as one checksummed `WCH1` record in two
+//!   generation-arbitrated slots. Every audit append is durable
+//!   before the operation proceeds (`hand_allowed` before the
+//!   executor runs), so a restart keeps the stop latched and
+//!   executed commands denied; diverged or corrupt slots fail
+//!   closed, and a partial write poisons the instance until
+//!   reopen (emergency stop still latches).
 //! - [`encode_mention`] / [`decode_mention`]: the frozen `WCM1`
 //!   byte layout for a [`wc_channel::MentionSignal`], pinned by golden vectors
 //!   in `tests/golden.rs` for storage/wire migration.
@@ -52,6 +61,7 @@
 
 mod audit_store;
 mod error;
+mod hand_store;
 mod inbox;
 mod mention_codec;
 mod signal_frame;
@@ -60,6 +70,7 @@ mod task_store;
 
 pub use audit_store::PersistentAudit;
 pub use error::RuntimeError;
+pub use hand_store::PersistentHand;
 pub use inbox::ChannelInbox;
 pub use mention_codec::{decode_mention, encode_mention, MENTION_MAGIC};
 pub use signal_frame::{
