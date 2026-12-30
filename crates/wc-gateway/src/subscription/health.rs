@@ -17,6 +17,20 @@ impl HealthState {
         }
     }
 
+    /// Rehydrate a persisted health state. A zero threshold is
+    /// rejected (`None`) instead of silently clamped: bytes on
+    /// disk that no live [`HealthState`] could have produced are
+    /// corruption, not a state to repair by guessing.
+    pub fn restore(consecutive_failures: u32, failure_threshold: u32) -> Option<Self> {
+        if failure_threshold == 0 {
+            return None;
+        }
+        Some(HealthState {
+            consecutive_failures,
+            failure_threshold,
+        })
+    }
+
     /// 连续失败次数
     pub fn consecutive_failures(&self) -> u32 {
         self.consecutive_failures

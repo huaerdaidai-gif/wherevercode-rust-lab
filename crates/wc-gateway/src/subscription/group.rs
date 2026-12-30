@@ -7,7 +7,7 @@ use super::selection::{available_indices, pick_index};
 /// 订阅节点组：节点列表 + 选择策略 + 故障转移。
 /// 字段私有：`health` 与 `nodes` 按下标一一对应，外部直接改写
 /// `nodes` 会使两者错位；增节点只能经 [`SubscriptionGroup::add_node`]。
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct SubscriptionGroup {
     pub(crate) name: String,
     pub(crate) nodes: Vec<SubNode>,
@@ -57,6 +57,76 @@ impl SubscriptionGroup {
     /// 延迟阈值（毫秒），超过视为不可用
     pub fn max_latency_ms(&self) -> u32 {
         self.max_latency_ms
+    }
+
+    /// 各节点健康状态（与 [`Self::nodes`] 按下标一一对应，只读）
+    pub fn health(&self) -> &[HealthState] {
+        &self.health
+    }
+
+    /// RoundRobin 游标：下一次轮询从此下标起找可用节点
+    pub fn rr_cursor(&self) -> usize {
+        self.rr_cursor
+    }
+
+    /// 最近一次选中的节点下标（故障转移时跳过）
+    pub fn last_selected(&self) -> Option<usize> {
+        self.last_selected
+    }
+
+    /// Rehydrate a persisted group with its health, round-robin
+    /// cursor and last-selected index, so a restart neither
+    /// resurrects a circuit-broken node nor replays the same
+    /// round-robin pick. Only structural invariants are checked
+    /// here (health aligns with nodes, cursor / last-selected in
+    /// range); name / node / latency validity stays with
+    /// [`crate::subscription::validate_group`], exactly as
+    /// [`Self::new`] leaves it to the caller.
+    #[allow(clippy::too_many_arguments)]
+    pub fn restore(
+        name: &str,
+        nodes: Vec<SubNode>,
+        strategy: SelectorStrategy,
+        max_latency_ms: u32,
+        health: Vec<HealthState>,
+        rr_cursor: usize,
+        last_selected: Option<usize>,
+    ) -> Result<Self, crate::validation::ValidationError> {
+        use crate::validation::ValidationError;
+        let group = name.trim().to_string();
+        let invalid = |why: &'static str| ValidationError::InvalidRestoredState {
+            group: group.clone(),
+            why,
+        };
+        if health.len() != nodes.len() {
+            return Err(invalid("health record count differs from node count"));
+        }
+        if nodes.is_empty() {
+            if rr_cursor != 0 {
+                return Err(invalid("round-robin cursor set with no nodes"));
+            }
+            if last_selected.is_some() {
+                return Err(invalid("last-selected set with no nodes"));
+            }
+        } else {
+            if rr_cursor >= nodes.len() {
+                return Err(invalid("round-robin cursor out of range"));
+            }
+            if let Some(idx) = last_selected {
+                if idx >= nodes.len() {
+                    return Err(invalid("last-selected index out of range"));
+                }
+            }
+        }
+        Ok(SubscriptionGroup {
+            name: group,
+            nodes,
+            strategy,
+            max_latency_ms,
+            health,
+            rr_cursor,
+            last_selected,
+        })
     }
 
     /// 按策略选择一个可用节点；全部不可用时返回 None

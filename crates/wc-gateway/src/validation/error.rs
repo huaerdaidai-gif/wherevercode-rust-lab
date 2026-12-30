@@ -20,6 +20,13 @@ pub enum ValidationError {
     EmptyNodeName { group: String },
     /// 节点延迟阈值配置为 0（无意义）
     ZeroMaxLatency { group: String },
+    /// 恢复的订阅组状态结构不一致（健康记录与节点数不符、
+    /// 轮询游标或上次选中下标越界）
+    InvalidRestoredState { group: String, why: &'static str },
+    /// 尚无订阅组时对节点做增删改
+    NoSubscriptionGroup,
+    /// 状态超过持久化上限（规则数 / 节点数 / 名称长度）
+    StateTooLarge { what: &'static str, limit: usize },
 }
 
 impl fmt::Display for ValidationError {
@@ -44,6 +51,16 @@ impl fmt::Display for ValidationError {
             }
             Self::ZeroMaxLatency { group } => {
                 write!(f, "subscription group {group:?} has zero max latency")
+            }
+            Self::InvalidRestoredState { group, why } => {
+                write!(
+                    f,
+                    "subscription group {group:?} restored state invalid: {why}"
+                )
+            }
+            Self::NoSubscriptionGroup => f.write_str("no subscription group configured"),
+            Self::StateTooLarge { what, limit } => {
+                write!(f, "gateway {what} exceeds limit {limit}")
             }
         }
     }

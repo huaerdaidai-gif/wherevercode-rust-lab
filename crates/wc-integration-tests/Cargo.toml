@@ -11,6 +11,8 @@ publish = false
 wc-audit.workspace = true
 wc-bindings.workspace = true
 wc-channel.workspace = true
+wc-gateway.workspace = true
+wc-runtime = { path = "../wc-runtime" }
 wc-hand.workspace = true
 wc-protocol.workspace = true
 wc-storage.workspace = true

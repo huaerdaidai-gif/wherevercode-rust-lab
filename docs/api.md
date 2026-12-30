@@ -69,8 +69,11 @@ epoch 级幂等命名空间）。无网络、无持久化：宿主把自己的�
 锚点+急停闩一体的 `WCH1` 双槽记录，generation 仲裁、旧槽
 审计须为新槽前缀、等代分歧/双坏 fail-closed、部分写 poison
 待 reopen、急停在 poison 时仍闩锁并重试落盘）、`WCM1`
-mention 编解码与 `Signal` 帧信令。单写者宿主前提不变；
-真机/真执行器 NOT_RUN。
+mention 编解码与 `Signal` 帧信令、`PersistentGateway`
+（网关配置+用户规则+订阅组健康/游标一体的 `WCG1` 双槽记录，
+变更先落盘后可见、等代分歧/双坏 fail-closed、部分写 poison
+待 reopen 且 poison 时拒绝 decide）。单写者宿主前提不变；
+真机/真执行器/真实出站 NOT_RUN。
 
 ### wc-storage
 `Store` trait + `MemoryStore` + `FileStore`（临时文件 + fsync +
@@ -81,7 +84,11 @@ rename 原子替换）；键与命名空间校验并 hex 编码防路径穿越�
 规则引擎：用户规则（后缀匹配、后加覆盖先加）> 内置广告拦截 >
 内置国外域名 > 内置国内域名 > 兜底直连；`subscription` 子模块做
 节点选择/健康/故障转移，`validation` 子模块做规则与节点配置校验。
-纯决策，不发真实网络请求，不解析真实订阅拉取。
+纯决策，不发真实网络请求，不解析真实订阅拉取。持久化与重启
+恢复在 `wc-runtime` 的 `PersistentGateway`（`WCG1` 双槽）；
+`SubscriptionGroup::restore` / `HealthState::restore` 为其
+再水合入口，结构不一致（健康与节点数不符、游标/上次选中越界、
+阈值为零）明确拒绝。
 
 ### wc-protocol
 帧格式（大端）：magic `"WC"` 2B + version 1B（现 1）+ message type 1B +
@@ -112,8 +119,9 @@ storage/task-server 均未导出；异步与生命周期探针未完成；
 Android/iOS 壳均未链接，生成绑定未在真机加载——**NOT_RUN**。
 
 ### wc-integration-tests
-无生产 API；`tests/cross_crate.rs` 做跨 crate 组合验证。
-依赖缺 `wc-gateway`，补齐前集成覆盖不完整。
+无生产 API；`tests/cross_crate.rs` 做跨 crate 组合验证，
+`tests/gateway_chain.rs` 覆盖 gateway 决策 -> `PersistentGateway`
+落盘 -> 重启恢复链（`wc-gateway` 与 `wc-runtime` 依赖已补齐）。
 
 ## 兼容与变更纪律
 

@@ -46,6 +46,15 @@
 //!   executed commands denied; diverged or corrupt slots fail
 //!   closed, and a partial write poisons the instance until
 //!   reopen (emergency stop still latches).
+//! - [`PersistentGateway`]: the [`wc_gateway`] decision state
+//!   (config switches, validated user rules, subscription
+//!   group with health / round-robin cursor / last-selected)
+//!   as one checksummed `WCG1` record in two
+//!   generation-arbitrated slots. Every mutation is durable
+//!   before it is visible, so a restart keeps user `Reject`
+//!   rules and circuit-broken nodes; diverged or corrupt
+//!   slots fail closed, and a partial write poisons the
+//!   instance (deciding included) until reopen.
 //! - [`encode_mention`] / [`decode_mention`]: the frozen `WCM1`
 //!   byte layout for a [`wc_channel::MentionSignal`], pinned by golden vectors
 //!   in `tests/golden.rs` for storage/wire migration.
@@ -61,6 +70,7 @@
 
 mod audit_store;
 mod error;
+mod gateway_store;
 mod hand_store;
 mod inbox;
 mod mention_codec;
@@ -70,6 +80,9 @@ mod task_store;
 
 pub use audit_store::PersistentAudit;
 pub use error::RuntimeError;
+pub use gateway_store::{
+    PersistentGateway, MAX_GATEWAY_NAME_LEN, MAX_GATEWAY_NODES, MAX_GATEWAY_RULES,
+};
 pub use hand_store::PersistentHand;
 pub use inbox::ChannelInbox;
 pub use mention_codec::{decode_mention, encode_mention, MENTION_MAGIC};
