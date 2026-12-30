@@ -48,20 +48,29 @@ list_symbols() {
     "$WC_BINDINGS_NM" "$artifact"
     return
   fi
-  # Stripped cdylibs keep only the dynamic symbol table, staticlibs
-  # only the regular one; try dynamic first, then regular, and take
-  # the first listing that actually contains symbols.
-  local out=""
+  # Merge every listing mode instead of taking the first non-empty
+  # one: nm -D on a staticlib prints archive member headers (so the
+  # output is non-empty) but no symbols, which would shadow the
+  # regular symbol table that actually carries the exports.
+  # Stripped cdylibs keep only the dynamic table, staticlibs only
+  # the regular one; the union covers both.
+  local out="" listing=""
   if command -v llvm-nm >/dev/null 2>&1; then
-    out="$(llvm-nm --dynamic --defined-only -g "$artifact" 2>/dev/null || true)"
-    [[ -n "$out" ]] || out="$(llvm-nm --defined-only -g "$artifact" 2>/dev/null || true)"
+    listing="$(llvm-nm --dynamic --defined-only -g "$artifact" 2>/dev/null || true)"
+    out+="$listing"$'\n'
+    listing="$(llvm-nm --defined-only -g "$artifact" 2>/dev/null || true)"
+    out+="$listing"$'\n'
   fi
-  if [[ -z "$out" ]] && command -v nm >/dev/null 2>&1; then
-    out="$(nm -D -g "$artifact" 2>/dev/null || true)"
-    [[ -n "$out" ]] || out="$(nm -g "$artifact" 2>/dev/null || true)"
-    [[ -n "$out" ]] || out="$(nm "$artifact" 2>/dev/null || true)"
+  if command -v nm >/dev/null 2>&1; then
+    listing="$(nm -D -g "$artifact" 2>/dev/null || true)"
+    out+="$listing"$'\n'
+    listing="$(nm -g "$artifact" 2>/dev/null || true)"
+    out+="$listing"$'\n'
+    listing="$(nm "$artifact" 2>/dev/null || true)"
+    out+="$listing"$'\n'
   fi
-  [[ -n "$out" ]] || fail "no symbol tool could list symbols for $artifact (need llvm-nm or nm)"
+  [[ -n "${out//[[:space:]]/}" ]] \
+    || fail "no symbol tool could list symbols for $artifact (need llvm-nm or nm)"
   printf '%s\n' "$out"
 }
 
@@ -74,9 +83,14 @@ check_artifact() {
   [[ -n "$symbols" ]] || fail "no symbols listed for $artifact"
   local needle
   for needle in "${required_substrings[@]}"; do
-    if ! grep -q -- "$needle" <<<"$symbols"; then
-      fail "$artifact is missing exported symbol containing: $needle"
-    fi
+    # Bash substring match, not grep -q on a pipe: with pipefail, grep
+    # exiting on the first match of a huge staticlib symbol table
+    # SIGPIPEs the writer and the pipeline reports failure even
+    # though the symbol is present.
+    case "$symbols" in
+      *"$needle"*) ;;
+      *) fail "$artifact is missing exported symbol containing: $needle" ;;
+    esac
   done
   echo "check-artifact-symbols: OK $artifact"
 }
