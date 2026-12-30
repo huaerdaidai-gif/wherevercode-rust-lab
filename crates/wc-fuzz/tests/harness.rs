@@ -89,25 +89,95 @@ fn hex_corpus_decoding_is_strict() {
     assert!(decode_hex("zz").is_err(), "non-hex must fail");
 }
 
+/// Read the committed corpus in sorted (deterministic) order:
+/// `(file name, target, decoded input)` per entry.
+fn committed_corpus() -> Vec<(String, Target, Vec<u8>)> {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("corpus");
+    let mut paths: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+        .expect("corpus dir exists")
+        .map(|entry| entry.expect("corpus entry").path())
+        .collect();
+    paths.sort();
+    paths
+        .into_iter()
+        .map(|path| {
+            let name = path
+                .file_name()
+                .expect("file name")
+                .to_string_lossy()
+                .into_owned();
+            let (target_name, _) = name.split_once("--").expect("corpus naming");
+            let target = Target::from_name(target_name).expect("known target");
+            let input = if name.ends_with(".hex") {
+                decode_hex(&std::fs::read_to_string(&path).expect("read hex")).expect("valid hex")
+            } else {
+                std::fs::read(&path).expect("read bin")
+            };
+            (name, target, input)
+        })
+        .collect()
+}
+
 #[test]
 fn committed_corpus_files_replay() {
     // The corpus directory shipped in the repo must stay valid:
-    // every file names a real target and replays without a crash.
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("corpus");
-    let mut replayed = 0usize;
-    for entry in std::fs::read_dir(&dir).expect("corpus dir exists") {
-        let path = entry.expect("corpus entry").path();
-        let name = path.file_name().expect("file name").to_string_lossy();
-        let (target_name, _) = name.split_once("--").expect("corpus naming");
-        let target = Target::from_name(target_name).expect("known target");
-        let input = if name.ends_with(".hex") {
-            decode_hex(&std::fs::read_to_string(&path).expect("read hex")).expect("valid hex")
-        } else {
-            std::fs::read(&path).expect("read bin")
-        };
-        run_once(target, &input)
+    // every file names a real target and replays without a crash,
+    // deterministically (same outcome class on a second replay),
+    // with no duplicate input per target.
+    let corpus = committed_corpus();
+    for (name, target, input) in &corpus {
+        let first = run_once(*target, input)
             .unwrap_or_else(|e| panic!("corpus {name} broke an invariant: {e}"));
-        replayed += 1;
+        let second = run_once(*target, input)
+            .unwrap_or_else(|e| panic!("corpus {name} broke an invariant on replay: {e}"));
+        assert_eq!(first, second, "corpus {name} replay is not deterministic");
     }
-    assert!(replayed >= Target::all().len(), "corpus lost a target");
+    for target in Target::all() {
+        let mut inputs: Vec<&Vec<u8>> = corpus
+            .iter()
+            .filter(|(_, t, _)| *t == target)
+            .map(|(_, _, input)| input)
+            .collect();
+        let total = inputs.len();
+        inputs.sort();
+        inputs.dedup();
+        assert_eq!(
+            inputs.len(),
+            total,
+            "{} corpus has a duplicate input",
+            target.name()
+        );
+    }
+    assert!(corpus.len() >= Target::all().len(), "corpus lost a target");
+}
+
+#[test]
+fn committed_corpus_covers_negative_classes_per_target() {
+    // Every target keeps committed negative examples for each
+    // shape a parser must reject or resync past: malformed,
+    // truncated, oversized and future-version inputs, labelled
+    // in the file name so the coverage is reviewable as text.
+    // This is the deterministic regression entry CI runs via
+    // `cargo test`; it does not depend on cargo-fuzz/libFuzzer.
+    let corpus = committed_corpus();
+    for target in Target::all() {
+        let labels: Vec<&str> = corpus
+            .iter()
+            .filter(|(_, t, _)| *t == target)
+            .map(|(name, _, _)| name.as_str())
+            .collect();
+        assert!(
+            labels.len() >= 5,
+            "{} corpus shrank to {} files",
+            target.name(),
+            labels.len()
+        );
+        for class in ["malformed", "truncated", "oversized", "future"] {
+            assert!(
+                labels.iter().any(|name| name.contains(class)),
+                "{} corpus has no {class} example: {labels:?}",
+                target.name()
+            );
+        }
+    }
 }
