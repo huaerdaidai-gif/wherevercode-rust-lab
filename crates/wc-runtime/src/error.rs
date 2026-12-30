@@ -113,6 +113,33 @@ pub enum RuntimeError {
     /// not confirm. Deciding and mutating are refused until
     /// the gateway is reopened.
     GatewayPoisoned,
+    /// An executor-host job or capacity failed validation
+    /// (key/payload bounds, zero capacity). Nothing was written.
+    HostInvalid(&'static str),
+    /// The executor host already holds the maximum number of
+    /// pending jobs (or retained records); the submit was
+    /// refused before persisting, so memory and disk are
+    /// unchanged. This is the host's backpressure signal.
+    HostQueueFull { limit: usize },
+    /// An idempotency key was re-delivered with a different
+    /// payload than the recorded job. Nothing was written and
+    /// the original job stands.
+    HostConflict,
+    /// The single stored executor-host ledger did not parse.
+    /// Nothing was overwritten; starting fresh over it could
+    /// re-execute finished jobs.
+    CorruptHost(&'static str),
+    /// Both executor-host slots are present but neither is
+    /// usable, or both hold different ledgers at the same
+    /// generation (diverged writers). Nothing was overwritten.
+    CorruptHostSlots { primary: String, backup: String },
+    /// The executor-host generation counter reached `u64::MAX`;
+    /// the mutation was not persisted and memory is unchanged.
+    HostGenerationExhausted,
+    /// A previous executor-host slot write failed ambiguously,
+    /// so disk may hold a ledger this instance did not confirm.
+    /// Mutations are refused until the host is reopened.
+    HostPoisoned,
 }
 
 impl fmt::Display for RuntimeError {
@@ -188,6 +215,24 @@ impl fmt::Display for RuntimeError {
             Self::GatewayGenerationExhausted => f.write_str("gateway generation exhausted"),
             Self::GatewayPoisoned => f.write_str(
                 "gateway instance is poisoned by a partial write; reopen before deciding",
+            ),
+            Self::HostInvalid(why) => write!(f, "invalid executor host input: {why}"),
+            Self::HostQueueFull { limit } => {
+                write!(f, "executor host queue full at {limit}; submit refused")
+            }
+            Self::HostConflict => {
+                f.write_str("idempotency key re-delivered with a different payload")
+            }
+            Self::CorruptHost(why) => write!(f, "corrupt executor host ledger: {why}"),
+            Self::CorruptHostSlots { primary, backup } => {
+                write!(
+                    f,
+                    "executor host ledger corrupt in both slots (primary: {primary}; backup: {backup})"
+                )
+            }
+            Self::HostGenerationExhausted => f.write_str("executor host generation exhausted"),
+            Self::HostPoisoned => f.write_str(
+                "executor host instance is poisoned by a partial write; reopen before submitting",
             ),
         }
     }
