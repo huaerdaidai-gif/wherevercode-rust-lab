@@ -74,3 +74,28 @@ APPROVE + 合并门，不直推主仓 main。
 - 发布工件：绑定生成脚本、壳接入说明、CHANGELOG 从拉回点起记。
 - 许可证与公开材料审查：Apache-2.0、无私有数据、无令牌、
   无第三方功能源码复用（只用库依赖）。
+
+## WCS 信封迁移核实结论（2026-12-30 收尾核实）
+
+迁移本体（`77c4f6fa`）已是 rust main 祖先，本节只记录对现行
+`crates/wc-storage/src/migrate.rs` 与
+`crates/wc-integration-tests/tests/migration.rs` 的覆盖核实与补齐，
+不重做迁移。信封格式：`WCS1` 魔数（尾数字为版本）+ u64 LE
+载荷长度 + u64 LE FNV-1a 校验（覆盖魔数/长度/载荷）+ 原始载荷
+逐字节存放，头部共 20 字节；FNV 只防意外损坏，不防能重算校验的
+攻击者。
+
+| 核实项 | 结论 | 证据（测试） |
+|---|---|---|
+| WCS+数字历史 raw | `WCS<digit>` 前缀为保留前缀；历史 raw 撞前缀（如 `WCS1…`/`WCS7…` 二进制）不猜测、不吞没 | `reserved_prefix_legacy_value_fails_closed_unmarked`、`marked_reserved_prefix_legacy_values_migrate_and_roll_back_losslessly`、集成 `marked_conflict_and_unmarked_fail_closed_survive_reopen` |
+| 显式标记 | 仅操作者显式点名 `legacy_keys` 才按历史 raw 包裹；标记是调用方断言，绝不由解码失败推断；标记缺席键为 no-op，标记写错名真实冲突仍 fail-closed | `marking_other_keys_does_not_swallow_corrupt_or_unknown_envelopes`、`absent_marked_key_is_ignored_but_a_typo_still_fails_closed` |
+| 未标记冲突 fail-closed | 未标记的损坏/未知版本信封在任何写入前整单中止并点名键；版本化读同样报错不回 raw | `corrupt_envelope_aborts_before_any_write`、`unsupported_version_is_not_migrated_or_rolled_back`、`decode_rejects_every_corruption_shape` |
+| 逐字节恢复幂等 | 迁移/回滚重跑均为 no-op 且不改字节；中断（写入失败/读回校验失败）后同标记续跑不双包，回滚逐字节还原含空值与二进制 | `migrate_mixed_namespace_is_lossless_and_idempotent`、`rollback_restores_exact_legacy_bytes`、`interrupted_migration_resumes_without_double_wrap`、`interrupted_rollback_resumes_byte_exact`、`read_back_mismatch_is_reported_and_resumable` |
+| 混合槽 | raw/已信封/标记冲突同命名空间可读（`get_versioned`）、可迁、可回滚，落盘重开后仍成立；审计金标 raw（WCA1）跨 crate 无损 | `marked_reserved_prefix_legacy_values_migrate_and_roll_back_losslessly`、`file_store_migration_survives_reopen`、集成 `legacy_audit_bytes_migrate_reopen_and_roll_back_losslessly` |
+
+操作口径：先无标记跑迁移，失败点名的键经带外核实确为历史 raw
+后，用 `migrate_namespace_marking_legacy` 点名重跑；回滚用同一
+标记名单。迁移/回滚为两阶段（先全量校验、后逐个写入读回），
+对并发写入不事务，执行前须静默该命名空间。未迁移的标记 raw 值
+经 `get_versioned` 仍 fail-closed，须先完成标记迁移再读。真机
+NOT_RUN；拉回门与顺序仍以上文为准，本节不构成拉回批准。
