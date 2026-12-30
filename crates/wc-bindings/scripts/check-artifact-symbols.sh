@@ -120,8 +120,15 @@ list_symbols() {
           fi
           echo "check-artifact-symbols: -gU empty, retrying -g" >&2
         fi
-        run_listing "$raw_file" "${darwin_nm[@]}" -g "$artifact" \
-          || fail "darwin nm -g failed for $artifact"
+        # Darwin nm exits non-zero when some archive members have
+        # no symbols ("...rcgu.o: no symbols", run 52716505090
+        # apple job 163161208235), even though stdout carries the
+        # defined external symbols. Accept a non-empty listing and
+        # let the required-symbol grep below fail closed; an empty
+        # listing still fails here.
+        run_listing "$raw_file" "${darwin_nm[@]}" -g "$artifact" || true
+        [[ -s "$raw_file" ]] \
+          || fail "darwin nm -g listed nothing for $artifact"
         grep -Ev '^[[:space:]]*U[[:space:]]| U ' "$raw_file" >"$out_file" || true
         [[ -s "$out_file" ]] && return
         fail "darwin nm listed no defined symbols for $artifact"
