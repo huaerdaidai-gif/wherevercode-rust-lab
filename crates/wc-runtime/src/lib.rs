@@ -55,6 +55,15 @@
 //!   rules and circuit-broken nodes; diverged or corrupt
 //!   slots fail closed, and a partial write poisons the
 //!   instance (deciding included) until reopen.
+//! - [`ExecutorHost`]: the real executor host over a durable
+//!   two-slot `WCE1` job ledger — submit persists intent before
+//!   acknowledging, dispatch persists `Running` before the
+//!   executor callback and the outcome before the receipt,
+//!   crash-left `Running` jobs re-queue and replay on open
+//!   (at-least-once, deduped by idempotency key), duplicates
+//!   never re-execute, and deadline timeout, cooperative
+//!   cancellation, bounded-queue backpressure and one unified
+//!   [`RuntimeError`] surface close the loop.
 //! - [`encode_mention`] / [`decode_mention`]: the frozen `WCM1`
 //!   byte layout for a [`wc_channel::MentionSignal`], pinned by golden vectors
 //!   in `tests/golden.rs` for storage/wire migration.
@@ -72,6 +81,7 @@ mod audit_store;
 mod error;
 mod gateway_store;
 mod hand_store;
+mod host;
 mod inbox;
 mod mention_codec;
 mod signal_frame;
@@ -84,6 +94,10 @@ pub use gateway_store::{
     PersistentGateway, MAX_GATEWAY_NAME_LEN, MAX_GATEWAY_NODES, MAX_GATEWAY_RULES,
 };
 pub use hand_store::PersistentHand;
+pub use host::{
+    ExecutorHost, HostCancelToken, HostDispatch, HostExecutor, HostJob, HostJobView, HostOutcome,
+    HostReceipt, HostState, MAX_HOST_KEY_LEN, MAX_HOST_OUTPUT_LEN, MAX_HOST_PAYLOAD_LEN,
+};
 pub use inbox::ChannelInbox;
 pub use mention_codec::{decode_mention, encode_mention, MENTION_MAGIC};
 pub use signal_frame::{
