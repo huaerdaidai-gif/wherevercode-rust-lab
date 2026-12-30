@@ -47,6 +47,13 @@ jobs:
       # generated languages; comments/strings do not count.
       - name: Check generated bindings carry the full surface
         run: bash crates/wc-bindings/scripts/check-bindings-consistency.sh target/bindings-consistency
+      - name: Check artifact symbols (self-test + host library)
+        run: |
+          set -euo pipefail
+          bash crates/wc-bindings/scripts/check-artifact-symbols.sh --self-test
+          cargo build -p wc-bindings --release
+          bash crates/wc-bindings/scripts/check-artifact-symbols.sh \
+            target/release/libwc_bindings.so target/release/libwc_bindings.a
       - name: Build Linux musl and aarch64 gnu
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
@@ -88,6 +95,10 @@ jobs:
             test -f "target/android-jniLibs/$abi/libwc_bindings.so"
             file "target/android-jniLibs/$abi/libwc_bindings.so"
           done
+          bash crates/wc-bindings/scripts/check-artifact-symbols.sh \
+            target/android-jniLibs/arm64-v8a/libwc_bindings.so \
+            target/android-jniLibs/armeabi-v7a/libwc_bindings.so \
+            target/android-jniLibs/x86_64/libwc_bindings.so
       - uses: actions/upload-artifact@v4
         with:
           name: wc-bindings-android-jniLibs
@@ -130,6 +141,10 @@ jobs:
             -output target/WhereverCodeBindings.xcframework
           find target/WhereverCodeBindings.xcframework -type f | sort
           swiftc -parse target/bindings/swift/*.swift
+          swiftc -parse crates/wc-bindings/examples/shell/ios/CoreHandleSmoke.swift
+          bash crates/wc-bindings/scripts/check-artifact-symbols.sh \
+            target/aarch64-apple-ios/release/libwc_bindings.a \
+            target/aarch64-apple-darwin/release/libwc_bindings.dylib
       - uses: actions/upload-artifact@v4
         with:
           name: wc-bindings-apple

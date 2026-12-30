@@ -193,6 +193,29 @@ cross-compile run proves the artifacts build and the bindings generate
 for the current exported surface; it does not prove any shell loads
 them.
 
+## Artifact symbol check and shell examples
+
+Generation proves the bindings declare the surface; it does not prove
+the built artifact exports the scaffolding symbols those bindings
+link against. `scripts/check-artifact-symbols.sh` closes that gap
+fail-closed: given built artifacts it requires the exact shell names
+(`libwc_bindings.so` / `.a` / `.dylib`, `wc_bindings.dll`) and the
+exported UniFFI symbols (`ffi_wc_bindings_uniffi_contract_version`,
+the `ffi_wc_bindings_rustbuffer_*` allocator pair, and a
+`uniffi_wc_bindings_checksum_*` entry). A missing file, unexpected
+name, missing symbol tool, or missing symbol all fail; `--self-test`
+proves the check can fail. `cross-compile.yml` runs it on the Linux,
+Android, and Apple artifacts it builds.
+
+The shell-side call sequence lives as contract examples in
+`examples/shell/android/CoreHandleSmoke.kt` and
+`examples/shell/ios/CoreHandleSmoke.swift`: construct `CoreHandle`,
+health-check, queue a task snapshot, close explicitly, with
+`BindingError` propagating (fail-closed). `tests/shell_examples.rs`
+pins their existence and shape. The Swift example is parse-checked in
+CI; neither example is compiled or linked into a real shell, and no
+artifact has been loaded on a device (NOT_RUN).
+
 ## Shell integration (not yet done)
 
 - Android: take the CI `jniLibs/<abi>/` `.so` files (or rebuild per
@@ -222,6 +245,11 @@ them.
   Android/iOS/macOS/Windows/Linux artifacts and regenerates the
   bindings with the structural surface check; the run for a given
   head is the evidence, not this file.
+- Artifact symbols: `scripts/check-artifact-symbols.sh` (with
+  `--self-test`) verifies the built artifacts export the UniFFI
+  scaffolding symbols under the exact shell artifact names; CI runs
+  it on the Linux/Android/Apple artifacts. Symbol presence is not
+  shell loading.
 - Real shell compile/link: **NOT_RUN** — no Android/iOS shell build
   compiles or links this crate or the generated bindings yet, and the
   XCFramework is not linked into any iOS app target.
