@@ -88,6 +88,32 @@ fn key(message: &str) -> DedupKey {
     DedupKey::new("chan-1", message, "chatgpt").unwrap()
 }
 
+fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+/// Hand-craft a `WCD2` record (messages must be sorted).
+fn wcd2_record(generation: u64, messages: &[&str]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"WCD2");
+    out.extend_from_slice(&generation.to_le_bytes());
+    out.extend_from_slice(&(messages.len() as u32).to_le_bytes());
+    for message in messages {
+        for field in ["chan-1", message, "chatgpt"] {
+            out.extend_from_slice(&(field.len() as u32).to_le_bytes());
+            out.extend_from_slice(field.as_bytes());
+        }
+    }
+    let checksum = fnv1a(&out);
+    out.extend_from_slice(&checksum.to_le_bytes());
+    out
+}
+
 fn legacy_record(messages: &[&str]) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(b"WCD1");
@@ -317,22 +343,7 @@ fn corrupt_legacy_record_fails_closed_untouched() {
 
 #[test]
 fn generation_exhaustion_refuses_before_persisting() {
-    // Hand-craft an empty WCD2 record at generation u64::MAX
-    // (FNV-1a checksum, as in the format definition).
-    fn fnv1a(bytes: &[u8]) -> u64 {
-        let mut hash = 0xcbf2_9ce4_8422_2325u64;
-        for byte in bytes {
-            hash ^= u64::from(*byte);
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-        hash
-    }
-    let mut record = Vec::new();
-    record.extend_from_slice(b"WCD2");
-    record.extend_from_slice(&u64::MAX.to_le_bytes());
-    record.extend_from_slice(&0u32.to_le_bytes());
-    let checksum = fnv1a(&record);
-    record.extend_from_slice(&checksum.to_le_bytes());
+    let record = wcd2_record(u64::MAX, &[]);
     let store = SharedStore::default();
     store.put(NS, "primary", record.clone()).unwrap();
     store.put(NS, "backup", record).unwrap();
@@ -374,4 +385,57 @@ fn concurrent_offers_dedupe_exactly_once_per_key() {
     let reopened = ChannelInbox::open(store).unwrap();
     assert_eq!(reopened.len(), 16);
     assert_eq!(reopened.generation(), 16);
+}
+
+#[test]
+fn higher_generation_missing_older_keys_fails_closed_both_directions() {
+    // Forked/rolled-back slots: the higher generation does not
+    // contain every older key. Picking it would silently drop
+    // dedup state, so open refuses and overwrites nothing —
+    // including a legacy record sitting beside the slots.
+    for (primary, backup) in [
+        (
+            wcd2_record(4, &["msg-a", "msg-b", "msg-c"]),
+            wcd2_record(5, &["msg-a", "msg-b", "msg-d"]),
+        ),
+        (
+            wcd2_record(5, &["msg-a", "msg-b", "msg-d"]),
+            wcd2_record(4, &["msg-a", "msg-b", "msg-c"]),
+        ),
+    ] {
+        let store = SharedStore::default();
+        store.put(NS, "primary", primary.clone()).unwrap();
+        store.put(NS, "backup", backup.clone()).unwrap();
+        store
+            .put(NS, "dedup-ledger", legacy_record(&["msg-a"]))
+            .unwrap();
+        match ChannelInbox::open(store.clone()) {
+            Err(RuntimeError::CorruptInboxSlots { .. }) => {}
+            Err(e) => panic!("expected CorruptInboxSlots, got {e}"),
+            Ok(_) => panic!("expected CorruptInboxSlots, opened ok"),
+        }
+        assert_eq!(store.get(NS, "primary").unwrap(), Some(primary));
+        assert_eq!(store.get(NS, "backup").unwrap(), Some(backup));
+        assert_eq!(
+            store.get(NS, "dedup-ledger").unwrap(),
+            Some(legacy_record(&["msg-a"]))
+        );
+    }
+    // Normal crash window still recovers: higher generation is a
+    // superset of the older slot.
+    let store = SharedStore::default();
+    store
+        .put(NS, "primary", wcd2_record(4, &["msg-a", "msg-b"]))
+        .unwrap();
+    store
+        .put(NS, "backup", wcd2_record(5, &["msg-a", "msg-b", "msg-c"]))
+        .unwrap();
+    let mut reopened = ChannelInbox::open(store).unwrap();
+    assert!(reopened.recovered_from_backup());
+    assert_eq!(reopened.generation(), 5);
+    assert_eq!(reopened.len(), 3);
+    assert_eq!(
+        reopened.offer(key("msg-c")).unwrap(),
+        DedupVerdict::Duplicate
+    );
 }

@@ -35,10 +35,12 @@ type KeySet = BTreeSet<(String, String, String)>;
 ///
 /// [`Self::open`] arbitrates like
 /// [`crate::PersistentTaskService`]: the higher generation wins
-/// and the stale/corrupt/missing slot is repaired from it; equal
-/// generations with different bytes are diverged writers and fail
-/// closed overwriting nothing; both slots corrupt also fails
-/// closed. A legacy single-slot `WCD1` record (key
+/// and the stale/corrupt/missing slot is repaired from it, but
+/// only when the older slot's keys are a subset of the winner's
+/// (a newer ledger only ever adds keys); equal generations with
+/// different bytes, a higher generation missing older keys
+/// (forked or rolled-back slots), and both slots corrupt all
+/// fail closed overwriting nothing. A legacy single-slot `WCD1` record (key
 /// `dedup-ledger`, the pre-two-slot layout pinned by the golden
 /// vectors) is migrated on open: written as `WCD2` generation 1
 /// to both slots, then the legacy key is deleted. If a crash
@@ -188,37 +190,59 @@ impl<S: Store> ChannelInbox<S> {
         let backup_parsed = backup.as_deref().map(decode_ledger);
 
         // Pick the winning slot, if any slot is usable.
-        let winner: Option<(KeySet, u64, bool)> =
-            match (primary_parsed, backup_parsed) {
-                (None, None) => None,
-                (Some(Ok((keys, generation))), None)
-                | (Some(Ok((keys, generation))), Some(Err(_))) => Some((keys, generation, false)),
-                (None, Some(Ok((keys, generation))))
-                | (Some(Err(_)), Some(Ok((keys, generation)))) => Some((keys, generation, true)),
-                (Some(Ok((primary_keys, primary_gen))), Some(Ok((backup_keys, backup_gen)))) => {
-                    if primary_gen == backup_gen {
-                        if primary.as_deref() == backup.as_deref() {
-                            Some((primary_keys, primary_gen, false))
-                        } else {
-                            return Err(RuntimeError::CorruptInboxSlots {
-                                primary: format!("diverged ledger at generation {primary_gen}"),
-                                backup: format!("diverged ledger at generation {backup_gen}"),
-                            });
-                        }
-                    } else if backup_gen > primary_gen {
+        let winner: Option<(KeySet, u64, bool)> = match (primary_parsed, backup_parsed) {
+            (None, None) => None,
+            (Some(Ok((keys, generation))), None) | (Some(Ok((keys, generation))), Some(Err(_))) => {
+                Some((keys, generation, false))
+            }
+            (None, Some(Ok((keys, generation)))) | (Some(Err(_)), Some(Ok((keys, generation)))) => {
+                Some((keys, generation, true))
+            }
+            (Some(Ok((primary_keys, primary_gen))), Some(Ok((backup_keys, backup_gen)))) => {
+                if primary_gen == backup_gen {
+                    if primary.as_deref() == backup.as_deref() {
+                        Some((primary_keys, primary_gen, false))
+                    } else {
+                        return Err(RuntimeError::CorruptInboxSlots {
+                            primary: format!("diverged ledger at generation {primary_gen}"),
+                            backup: format!("diverged ledger at generation {backup_gen}"),
+                        });
+                    }
+                } else if backup_gen > primary_gen {
+                    // Monotonicity: a newer ledger only ever
+                    // adds keys, so the older slot's keys must
+                    // be a subset of the winner's. Otherwise
+                    // the slots forked (or one was rolled
+                    // back) and picking the higher generation
+                    // would silently drop dedup keys and
+                    // re-wake their seats.
+                    if primary_keys.is_subset(&backup_keys) {
                         Some((backup_keys, backup_gen, true))
                     } else {
-                        Some((primary_keys, primary_gen, false))
+                        return Err(RuntimeError::CorruptInboxSlots {
+                            primary: format!(
+                                "generation {primary_gen} holds keys missing from backup"
+                            ),
+                            backup: format!("diverged ledger at generation {backup_gen}"),
+                        });
                     }
-                }
-                (Some(Err(primary_err)), Some(Err(backup_err))) => {
+                } else if backup_keys.is_subset(&primary_keys) {
+                    Some((primary_keys, primary_gen, false))
+                } else {
                     return Err(RuntimeError::CorruptInboxSlots {
-                        primary: primary_err.to_string(),
-                        backup: backup_err.to_string(),
+                        primary: format!("diverged ledger at generation {primary_gen}"),
+                        backup: format!("generation {backup_gen} holds keys missing from primary"),
                     });
                 }
-                (Some(Err(e)), None) | (None, Some(Err(e))) => return Err(e),
-            };
+            }
+            (Some(Err(primary_err)), Some(Err(backup_err))) => {
+                return Err(RuntimeError::CorruptInboxSlots {
+                    primary: primary_err.to_string(),
+                    backup: backup_err.to_string(),
+                });
+            }
+            (Some(Err(e)), None) | (None, Some(Err(e))) => return Err(e),
+        };
 
         let (keys, generation, recovered_from_backup, migrated_from_legacy) = match winner {
             Some((keys, generation, recovered)) => {
